@@ -1,5 +1,9 @@
+const REFRESH_MS = 10000;
+const REQUEST_TIMEOUT_MS = 15000;
+
 async function api(path) {
-  const res = await fetch('/api' + path);
+  // A hung request must not stall the refresh loop forever.
+  const res = await fetch('/api' + path, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
   if (!res.ok) throw new Error(await res.text());
   return res.json();
 }
@@ -307,5 +311,29 @@ async function refresh() {
   }
 }
 
-refresh();
-setInterval(refresh, 10000);
+// Schedule the next refresh only after the current one finished (setInterval would stack
+// refreshes whenever the API is slower than the interval), and pause while the tab is hidden.
+let refreshTimer = null;
+let refreshing = false;
+
+async function refreshLoop() {
+  if (refreshing) return;
+  refreshing = true;
+  clearTimeout(refreshTimer);
+  try {
+    await refresh();
+  } finally {
+    refreshing = false;
+    if (!document.hidden) refreshTimer = setTimeout(refreshLoop, REFRESH_MS);
+  }
+}
+
+document.addEventListener('visibilitychange', function () {
+  if (document.hidden) {
+    clearTimeout(refreshTimer);
+  } else {
+    refreshLoop();
+  }
+});
+
+refreshLoop();

@@ -15,7 +15,7 @@ import {
   utcStatHour,
   withTransactionAsync,
   type MssqlEventDto,
-  fastifyLogOptions,
+  fastifyServerOptions,
 } from '@mga/shared';
 
 const PORT = Number(process.env.MGA_MSSQL_API_PORT ?? 7090);
@@ -172,7 +172,7 @@ function mapRow(ev: MssqlEventDto) {
 }
 
 // Writer batches can be up to 500 events: allow larger bodies than Fastify's 1 MB default.
-const app = Fastify({ ...fastifyLogOptions(), bodyLimit: 16 * 1024 * 1024 });
+const app = Fastify({ ...fastifyServerOptions(), bodyLimit: 16 * 1024 * 1024 });
 
 app.addHook('onRequest', async (request, reply) => {
   if (request.url === '/health') return;

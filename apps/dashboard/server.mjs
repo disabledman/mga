@@ -23,21 +23,49 @@ if (!DEV_MODE && (!API_KEY || API_KEY === DEMO_KEY || /^<.*>$/.test(API_KEY))) {
 
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
 
+// Upstream protection: a slow Query API must not make this proxy pile up open requests.
+const UPSTREAM_TIMEOUT_MS = Number(process.env.MGA_DASHBOARD_UPSTREAM_TIMEOUT_MS ?? 15000);
+const MAX_INFLIGHT = Number(process.env.MGA_DASHBOARD_MAX_INFLIGHT ?? 20);
+let inflight = 0;
+
+function sendJson(res, status, obj) {
+  if (res.writableEnded || res.destroyed) return;
+  res.writeHead(status, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(obj));
+}
+
 const server = createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', `http://localhost:${PORT}`);
 
   if (url.pathname.startsWith('/api/')) {
+    if (inflight >= MAX_INFLIGHT) {
+      res.setHeader('Retry-After', '5');
+      return sendJson(res, 503, { error: 'dashboard_busy' });
+    }
     const target = QUERY_API + url.pathname.replace('/api', '/v1/reports') + url.search;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new Error('upstream_timeout')), UPSTREAM_TIMEOUT_MS);
+    // Browser went away (tab closed, its own timeout): stop waiting on the Query API too.
+    res.on('close', () => {
+      if (!res.writableEnded) controller.abort(new Error('client_closed'));
+    });
+    inflight += 1;
     try {
       const apiRes = await fetch(target, {
         headers: { Authorization: `Bearer ${API_KEY}` },
+        signal: controller.signal,
       });
       const body = await apiRes.text();
-      res.writeHead(apiRes.status, { 'Content-Type': 'application/json' });
-      res.end(body);
+      if (!res.writableEnded && !res.destroyed) {
+        res.writeHead(apiRes.status, { 'Content-Type': 'application/json' });
+        res.end(body);
+      }
     } catch (err) {
-      res.writeHead(502, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: String(err) }));
+      const timedOut = controller.signal.aborted && controller.signal.reason?.message === 'upstream_timeout';
+      sendJson(res, timedOut ? 504 : 502, { error: timedOut ? 'upstream_timeout' : 'upstream_unreachable' });
+    } finally {
+      clearTimeout(timer);
+      inflight -= 1;
     }
     return;
   }
@@ -54,6 +82,13 @@ const server = createServer(async (req, res) => {
     res.end('Not found');
   }
 });
+
+// Inbound limits: slow or idle clients cannot hold sockets indefinitely. server.timeout (socket
+// inactivity) is the one that reliably closes a stalled client; the others are kept as backup.
+const INBOUND_TIMEOUT_MS = Number(process.env.MGA_HTTP_REQUEST_TIMEOUT_MS ?? 30_000);
+server.timeout = INBOUND_TIMEOUT_MS;
+server.headersTimeout = Math.min(15_000, INBOUND_TIMEOUT_MS);
+server.requestTimeout = INBOUND_TIMEOUT_MS;
 
 server.listen(PORT, () => {
   console.log(`Dashboard http://localhost:${PORT}`);

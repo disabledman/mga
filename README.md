@@ -314,6 +314,13 @@ pm2 save
 3. **自動清理**：Writer 啟動 1 分鐘後與之後每 `MGA_MAINTENANCE_INTERVAL_HOURS`（預設 24）小時執行一次清理：刪除超過 `MGA_RETENTION_DAYS`（預設 395 天）的 `event_raw`、訪客彙總，超過 `MGA_DLQ_RETENTION_DAYS`（預設 30 天，`0` 為永久保留）的 DLQ，並截斷 WAL。分批刪除，不會長時間鎖住資料庫。刪除後 SQLite 會重複利用空出的頁面，檔案在穩定狀態下不再成長（不會自動縮小；要縮小需停服務後 `VACUUM`）。
 4. **WAL 上限**：每次 checkpoint 後 WAL 檔最多保留 `MGA_DB_WAL_LIMIT_MB`（預設 64）MB。
 
+**逾時與請求堆積：**
+
+- Dashboard 頁面在上一次刷新**完成後**才排下一次（間隔 10 秒），分頁在背景時暫停；每個 API 請求 15 秒逾時。
+- Dashboard 代理呼叫 Query API 逾時 `MGA_DASHBOARD_UPSTREAM_TIMEOUT_MS`（預設 15000）回 504、連不上回 502，同時處理中的請求上限 `MGA_DASHBOARD_MAX_INFLIGHT`（預設 20），超過回 503；瀏覽器斷線時一併取消對 Query API 的請求。
+- Query API 呼叫儲存 API（隱私匯出／刪除）逾時 `MGA_STORAGE_TIMEOUT_MS`（預設 15000）回 504、連不上回 502。
+- 所有 HTTP 服務的連線閒置逾時 `MGA_HTTP_REQUEST_TIMEOUT_MS`（預設 30000）：送到一半就停住的客戶端會被切斷。每隔一段時間送一個位元組的慢速攻擊要靠前面的 Nginx 擋（`client_header_timeout`、`client_body_timeout`，預設 60s 即可）。
+
 ### 4. 對外與 Nginx（僅 Collector）
 
 正式頁嵌入 SDK 指向 GA 網域，**不必**暴露 Dashboard / Query 埠：

@@ -74,13 +74,23 @@ function sleep(ms: number): Promise<void> {
 export function openDb(dbPath = resolveDbPath()): MgaDatabase {
   mkdirSync(dirname(dbPath), { recursive: true });
   const db = new DatabaseSync(dbPath);
-  db.exec('PRAGMA journal_mode = WAL');
-  db.exec('PRAGMA synchronous = NORMAL');
-  db.exec('PRAGMA foreign_keys = ON');
+  // busy_timeout first: when several services start together on a fresh database, switching to
+  // WAL needs an exclusive lock and must wait for the others instead of failing at once.
   const raw = Number(process.env.MGA_DB_BUSY_MS ?? DEFAULT_BUSY_MS);
   const busyMs = Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : DEFAULT_BUSY_MS;
   db.exec(`PRAGMA busy_timeout = ${busyMs}`);
   busyMsByDb.set(db, busyMs);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      db.exec('PRAGMA journal_mode = WAL');
+      break;
+    } catch (err) {
+      if (!isSqliteBusy(err) || attempt >= 20) throw err;
+      blockingSleep(50 + Math.floor(Math.random() * 50)); // startup only
+    }
+  }
+  db.exec('PRAGMA synchronous = NORMAL');
+  db.exec('PRAGMA foreign_keys = ON');
   // Cap the WAL file: after each checkpoint resets it, SQLite truncates it to this size, so a
   // burst (or a long reader delaying checkpoints) cannot leave a huge WAL behind for good.
   const walLimitMb = Number(process.env.MGA_DB_WAL_LIMIT_MB ?? 64);
@@ -180,7 +190,16 @@ function migrateSiteColumns(db: MgaDatabase): void {
   }
 }
 
+/**
+ * Create / migrate the schema and seed demo rows. Runs in one write transaction, so services
+ * starting at the same time on a fresh database initialize one after another instead of racing
+ * (duplicate seeds, "duplicate column" from concurrent ALTER TABLE, "database is locked").
+ */
 export function initSchema(db: MgaDatabase): void {
+  withTransaction(db, () => initSchemaUnlocked(db));
+}
+
+function initSchemaUnlocked(db: MgaDatabase): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS event_queue (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -301,7 +320,7 @@ export function initSchema(db: MgaDatabase): void {
   const count = db.prepare('SELECT COUNT(*) AS c FROM analytics_sites').get() as { c: number };
   if (count.c === 0) {
     db.prepare(`
-      INSERT INTO analytics_sites (site_id, tenant_id, name, write_key, allowed_hosts, is_active, timezone)
+      INSERT OR IGNORE INTO analytics_sites (site_id, tenant_id, name, write_key, allowed_hosts, is_active, timezone)
       VALUES (?, ?, ?, ?, ?, 1, ?)
     `).run(
       's_demo',
@@ -317,7 +336,7 @@ export function initSchema(db: MgaDatabase): void {
   const keyCount = db.prepare('SELECT COUNT(*) AS c FROM analytics_api_keys').get() as { c: number };
   if (keyCount.c === 0 && process.env.MGA_DEV_MODE === '1') {
     db.prepare(`
-      INSERT INTO analytics_api_keys (key_hash, key_prefix, tenant_id, name, is_active)
+      INSERT OR IGNORE INTO analytics_api_keys (key_hash, key_prefix, tenant_id, name, is_active)
       VALUES (?, ?, ?, ?, 1)
     `).run(hashApiKey(DEMO_READ_KEY), DEMO_READ_KEY.slice(0, 8), 't_demo', 'Demo read key');
   }

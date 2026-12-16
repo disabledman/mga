@@ -18,6 +18,23 @@ export function fastifyLogOptions(): {
   };
 }
 
+/**
+ * Base Fastify options for every HTTP service: logging (above) plus inbound timeouts.
+ * Fastify defaults both to 0 (none), letting slow or idle clients hold sockets forever.
+ * connectionTimeout (socket inactivity) is what reliably cuts a stalled client: in testing,
+ * Node's requestTimeout alone did not close a connection whose headers or body never finished.
+ * A client trickling a byte now and then still evades it; the reverse proxy in front
+ * (Nginx client_body_timeout / client_header_timeout) covers that case.
+ */
+export function fastifyServerOptions(): ReturnType<typeof fastifyLogOptions> & {
+  connectionTimeout: number;
+  requestTimeout: number;
+} {
+  const raw = Number(process.env.MGA_HTTP_REQUEST_TIMEOUT_MS ?? 30_000);
+  const t = Number.isFinite(raw) && raw > 0 ? raw : 30_000;
+  return { ...fastifyLogOptions(), connectionTimeout: t, requestTimeout: t };
+}
+
 /** Log at most once per `intervalMs` per key (e.g. "queue full" during a sustained outage). */
 export function createThrottledLogger(intervalMs = 60_000): (key: string, log: () => void) => void {
   const last = new Map<string, number>();

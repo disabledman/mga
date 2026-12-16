@@ -11,7 +11,7 @@ import {
   createThrottledLogger,
   enqueueEvents,
   estimateQueueDepth,
-  fastifyLogOptions,
+  fastifyServerOptions,
   FixedWindowRateLimiter,
   getProcessingDepth,
   getQueueDepth,
@@ -118,7 +118,7 @@ const logThrottled = createThrottledLogger(60_000);
 // bodyLimit: 50 events at schema maximums stay well below 256 KB; larger bodies are rejected
 // before JSON parsing costs CPU.
 const app = Fastify({
-  ...fastifyLogOptions(),
+  ...fastifyServerOptions(),
   bodyLimit: 256 * 1024,
   trustProxy: (address: string) => trustProxy.trust(address),
 });

@@ -18,7 +18,7 @@ import {
   requireSecrets,
   resolveTenantByApiKey,
   safeEqual,
-  fastifyLogOptions,
+  fastifyServerOptions,
 } from '@mga/shared';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
@@ -46,7 +46,7 @@ if (!isDevMode() && isDemoReadKeyActive(db)) {
   process.exit(1);
 }
 
-const app = Fastify(fastifyLogOptions());
+const app = Fastify(fastifyServerOptions());
 await app.register(cors, { origin: true });
 
 declare module 'fastify' {
@@ -96,6 +96,30 @@ app.addHook('preHandler', async (request: FastifyRequest, reply: FastifyReply) =
 
 function requireTenant(request: FastifyRequest): string {
   return request.tenantId;
+}
+
+const STORAGE_TIMEOUT_MS = Number(process.env.MGA_STORAGE_TIMEOUT_MS ?? 15_000);
+
+/**
+ * Call the storage (MSSQL) API with a timeout. Returns the Response, or a ready error reply:
+ * 504 when it did not answer in time, 502 when it could not be reached.
+ */
+async function storageFetch(
+  url: string,
+  init: RequestInit,
+  reply: FastifyReply
+): Promise<Response | null> {
+  try {
+    return await fetch(url, {
+      ...init,
+      headers: { ...(init.headers as Record<string, string>), Authorization: `Bearer ${MSSQL_API_TOKEN}` },
+      signal: AbortSignal.timeout(STORAGE_TIMEOUT_MS),
+    });
+  } catch (err) {
+    const timedOut = (err as Error)?.name === 'TimeoutError';
+    reply.code(timedOut ? 504 : 502).send({ error: timedOut ? 'storage_timeout' : 'storage_unreachable' });
+    return null;
+  }
 }
 
 /** visitor_id format accepted by the collector (8–64 chars); rejects path tricks early. */
@@ -340,7 +364,8 @@ app.get('/v1/privacy/visitors/:visitorId/export', async (request, reply) => {
   const url =
     `${MSSQL_API_ORIGIN}/internal/analytics/visitors/${encodeURIComponent(visitorId)}/export` +
     `?tenant_id=${encodeURIComponent(tenantId)}`;
-  const res = await fetch(url, { headers: { Authorization: `Bearer ${MSSQL_API_TOKEN}` } });
+  const res = await storageFetch(url, {}, reply);
+  if (!res) return reply;
   if (!res.ok) {
     return reply.code(res.status).send({ error: 'export_failed' });
   }
@@ -358,10 +383,8 @@ app.delete('/v1/privacy/visitors/:visitorId', async (request, reply) => {
   const url =
     `${MSSQL_API_ORIGIN}/internal/analytics/visitors/${encodeURIComponent(visitorId)}` +
     `?tenant_id=${encodeURIComponent(tenantId)}`;
-  const res = await fetch(url, {
-    method: 'DELETE',
-    headers: { Authorization: `Bearer ${MSSQL_API_TOKEN}` },
-  });
+  const res = await storageFetch(url, { method: 'DELETE' }, reply);
+  if (!res) return reply;
   if (!res.ok) {
     return reply.code(res.status).send({ error: 'delete_failed' });
   }
