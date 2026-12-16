@@ -20,12 +20,13 @@ import {
   resolveTenantByApiKey,
   safeEqual,
   fastifyServerOptions,
+  listenHost,
 } from '@mga/shared';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
 const PORT = Number(process.env.MGA_QUERY_PORT ?? 7100);
 // MGA_MSSQL_API_URL may be the full batch endpoint (as the Writer uses it); privacy calls need its origin.
-const MSSQL_API_ORIGIN = new URL(process.env.MGA_MSSQL_API_URL ?? 'http://localhost:7090').origin;
+const MSSQL_API_ORIGIN = new URL(process.env.MGA_MSSQL_API_URL ?? 'http://127.0.0.1:7090').origin;
 const { MGA_MSSQL_API_TOKEN: MSSQL_API_TOKEN, MGA_ADMIN_TOKEN: ADMIN_TOKEN } = requireSecrets(
   'query-api',
   {
@@ -576,7 +577,8 @@ app.post('/v1/admin/dlq/replay', async (request, reply) => {
 });
 
 try {
-  await app.listen({ port: PORT, host: '0.0.0.0' });
+  // Internal service: loopback only by default (MGA_*_HOST to expose).
+  await app.listen({ port: PORT, host: listenHost('MGA_QUERY_HOST', '127.0.0.1') });
   console.log(`Query API on http://localhost:${PORT}`);
 } catch (err) {
   app.log.error(err);

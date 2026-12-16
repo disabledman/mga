@@ -35,13 +35,15 @@ npm run db:init
 npm run dev
 ```
 
-| 服務 | 埠 | 說明 |
-|------|-----|------|
-| Collector | 7080 | 採集 + 提供 `/sdk/tracker.js` |
-| Mock MSSQL API | 7090 | 模擬公司寫入 API |
-| Writer | — | 背景輪詢佇列 |
-| Query API | 7100 | 報表 REST |
-| Dashboard | 7808 | 簡易儀表板 |
+| 服務 | 埠 | 預設綁定 | 說明 |
+|------|-----|----------|------|
+| Collector | 7080 | `0.0.0.0`（`MGA_COLLECTOR_HOST`） | 採集 + 提供 `/sdk/tracker.js`；區網其他電腦可連 |
+| Mock MSSQL API | 7090 | `127.0.0.1`（`MGA_MSSQL_API_HOST`） | 模擬公司寫入 API |
+| Writer | — | — | 背景輪詢佇列 |
+| Query API | 7100 | `127.0.0.1`（`MGA_QUERY_HOST`） | 報表 REST |
+| Dashboard | 7808 | `127.0.0.1`（`MGA_DASHBOARD_HOST`） | 簡易儀表板 |
+
+只有 Collector 對外；Query API、Mock API、Dashboard 預設只接受本機連線。Dashboard **沒有登入**，且代理會自動帶報表 API key，若設 `MGA_DASHBOARD_HOST=0.0.0.0` 對外開放，同網段任何人都能看報表（啟動時會印警告）；要從別台電腦看請用 SSH tunnel（`ssh -L 7808:127.0.0.1:7808 <主機>`）或加上有驗證的反向代理。
 
 ### 示範站點
 

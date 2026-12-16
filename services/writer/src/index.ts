@@ -20,7 +20,7 @@ const POLL_MS = Number(process.env.MGA_WRITER_POLL_MS ?? 2000);
 const BATCH_SIZE = Number(process.env.MGA_WRITER_BATCH_SIZE ?? 200);
 const MAX_ATTEMPTS = Number(process.env.MGA_WRITER_MAX_ATTEMPTS ?? 5);
 const MSSQL_API_URL =
-  process.env.MGA_MSSQL_API_URL ?? 'http://localhost:7090/internal/analytics/events/batch';
+  process.env.MGA_MSSQL_API_URL ?? 'http://127.0.0.1:7090/internal/analytics/events/batch';
 const { MGA_MSSQL_API_TOKEN: MSSQL_API_TOKEN } = requireSecrets('writer', {
   MGA_MSSQL_API_TOKEN: { minLength: 16 },
 });

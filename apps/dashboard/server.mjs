@@ -5,7 +5,10 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.MGA_DASHBOARD_PORT ?? 7808);
-const QUERY_API = process.env.MGA_QUERY_URL ?? 'http://localhost:7100';
+const QUERY_API = process.env.MGA_QUERY_URL ?? 'http://127.0.0.1:7100';
+// Loopback only by default: the dashboard has no login and its proxy adds the report API key,
+// so anyone who can reach it can read the reports.
+const HOST = (process.env.MGA_DASHBOARD_HOST || '').trim() || '127.0.0.1';
 // Report API key stays on the server; the browser only talks to this proxy.
 // The demo key is only allowed under `npm run dev` (MGA_DEV_MODE=1); see @mga/shared secrets.ts.
 const DEMO_KEY = 'rk_demo_change_in_production';
@@ -90,6 +93,12 @@ server.timeout = INBOUND_TIMEOUT_MS;
 server.headersTimeout = Math.min(15_000, INBOUND_TIMEOUT_MS);
 server.requestTimeout = INBOUND_TIMEOUT_MS;
 
-server.listen(PORT, () => {
-  console.log(`Dashboard http://localhost:${PORT}`);
+server.listen(PORT, HOST, () => {
+  console.log(`Dashboard http://${HOST === '0.0.0.0' || HOST === '::' ? 'localhost' : HOST}:${PORT}`);
+  if (HOST !== '127.0.0.1' && HOST !== '::1' && HOST !== 'localhost') {
+    console.warn(
+      `[dashboard] WARNING: listening on ${HOST}. The dashboard has no login; anyone who can reach ` +
+        'this address can read the reports. Prefer 127.0.0.1 with an SSH tunnel or a reverse proxy with auth.'
+    );
+  }
 });

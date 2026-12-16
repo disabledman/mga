@@ -20,6 +20,7 @@ import {
   withTransactionAsync,
   type MssqlEventDto,
   fastifyServerOptions,
+  listenHost,
 } from '@mga/shared';
 
 const PORT = Number(process.env.MGA_MSSQL_API_PORT ?? 7090);
@@ -279,7 +280,8 @@ app.post('/internal/analytics/aggregate/run', async () => {
 });
 
 try {
-  await app.listen({ port: PORT, host: '0.0.0.0' });
+  // Internal service: loopback only by default (MGA_*_HOST to expose).
+  await app.listen({ port: PORT, host: listenHost('MGA_MSSQL_API_HOST', '127.0.0.1') });
   console.log(`Mock MSSQL API on http://localhost:${PORT}`);
 } catch (err) {
   app.log.error(err);

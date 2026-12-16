@@ -12,6 +12,7 @@ import {
   enqueueEvents,
   estimateQueueDepth,
   fastifyServerOptions,
+  listenHost,
   FixedWindowRateLimiter,
   getProcessingDepth,
   getQueueDepth,
@@ -298,7 +299,9 @@ app.post('/v1/collect', handleCollect);
 app.post('/v1/collect/beacon', handleCollect);
 
 try {
-  await app.listen({ port: PORT, host: '0.0.0.0' });
+  // Public entry point: all interfaces by default (LAN testing, or Nginx on another host);
+  // set MGA_COLLECTOR_HOST=127.0.0.1 when Nginx runs on the same machine.
+  await app.listen({ port: PORT, host: listenHost('MGA_COLLECTOR_HOST', '0.0.0.0') });
   console.log(`Collector listening on http://localhost:${PORT}`);
   console.log(`Demo page: http://localhost:${PORT}/demo.html`);
 } catch (err) {

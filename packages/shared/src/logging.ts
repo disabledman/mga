@@ -35,6 +35,14 @@ export function fastifyServerOptions(): ReturnType<typeof fastifyLogOptions> & {
   return { ...fastifyLogOptions(), connectionTimeout: t, requestTimeout: t };
 }
 
+/**
+ * Interface a service binds to. Internal services (Query API, Mock MSSQL API) default to
+ * 127.0.0.1 so they are not reachable from the LAN; set the env var (e.g. 0.0.0.0) to expose one.
+ */
+export function listenHost(envName: string, fallback: string): string {
+  return (process.env[envName] || '').trim() || fallback;
+}
+
 /** Log at most once per `intervalMs` per key (e.g. "queue full" during a sustained outage). */
 export function createThrottledLogger(intervalMs = 60_000): (key: string, log: () => void) => void {
   const last = new Map<string, number>();
