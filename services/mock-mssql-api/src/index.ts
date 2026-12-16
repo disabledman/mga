@@ -4,6 +4,7 @@ import {
   countsAsClick,
   getSiteTimeZone,
   initSchema,
+  isCountableVisitor,
   isLegacyLinkPageView,
   localDate,
   mssqlBatchRequestSchema,
@@ -76,6 +77,21 @@ function siteTimeZone(siteId: string): string {
 }
 
 /** Daily buckets use the site's local calendar date (GA-style property time zone). */
+// Visitor rollups: first/last seen (late events may be earlier than what we have) and the set
+// of visitors active per local day.
+const upsertVisitor = db.prepare(`
+  INSERT INTO visitors (tenant_id, site_id, visitor_id, first_seen_utc, last_seen_utc)
+  VALUES (@tenant_id, @site_id, @visitor_id, @t, @t)
+  ON CONFLICT(tenant_id, site_id, visitor_id) DO UPDATE SET
+    first_seen_utc = MIN(first_seen_utc, excluded.first_seen_utc),
+    last_seen_utc = MAX(last_seen_utc, excluded.last_seen_utc)
+`);
+
+const insertDailyVisitor = db.prepare(`
+  INSERT OR IGNORE INTO daily_visitors (tenant_id, site_id, stat_date, visitor_id)
+  VALUES (@tenant_id, @site_id, @stat_date, @visitor_id)
+`);
+
 function statDate(iso: string, siteId: string): string {
   return localDate(iso, siteTimeZone(siteId));
 }
@@ -94,6 +110,12 @@ function aggregateEvent(ev: MssqlEventDto): void {
   if (ev.event_name === 'page_view') pv = legacyLinkPv ? 0 : 1;
   else if (ev.event_name === 'click' || ev.event_name === 'outbound_click') cl = 1;
   else if (ev.event_name.startsWith('custom:')) cu = 1;
+
+  if (isCountableVisitor(ev.visitor_id)) {
+    const who = { tenant_id: ev.tenant_id, site_id: ev.site_id, visitor_id: ev.visitor_id };
+    upsertVisitor.run({ ...who, t: ev.event_time_utc });
+    insertDailyVisitor.run({ ...who, stat_date: date });
+  }
 
   upsertHourly.run({
     stat_hour: hour,
@@ -223,15 +245,24 @@ app.delete('/internal/analytics/visitors/:visitorId', async (request, reply) => 
   // Random replacement id: no prefix of the original id is kept, and two deleted visitors
   // never merge into one. Identifying columns are cleared; aggregate counts are unaffected.
   const anon = 'deleted-' + randomUUID().replace(/-/g, '');
-  const result = db
-    .prepare(
-      `UPDATE event_raw
-       SET visitor_id = ?, properties_json = NULL, client_ip = NULL,
-           page_url = NULL, referrer = NULL, user_agent = NULL
-       WHERE tenant_id = ? AND visitor_id = ?`
-    )
-    .run(anon, scope.tenantId, scope.visitorId);
-  return { anonymized: Number(result.changes) };
+  const args = [anon, scope.tenantId, scope.visitorId];
+  let changes = 0;
+  await withTransactionAsync(db, () => {
+    changes = Number(
+      db
+        .prepare(
+          `UPDATE event_raw
+           SET visitor_id = ?, properties_json = NULL, client_ip = NULL,
+               page_url = NULL, referrer = NULL, user_agent = NULL
+           WHERE tenant_id = ? AND visitor_id = ?`
+        )
+        .run(...args).changes
+    );
+    // Rollups follow the new id, so visitor counts stay consistent with event_raw.
+    db.prepare(`UPDATE visitors SET visitor_id = ? WHERE tenant_id = ? AND visitor_id = ?`).run(...args);
+    db.prepare(`UPDATE daily_visitors SET visitor_id = ? WHERE tenant_id = ? AND visitor_id = ?`).run(...args);
+  });
+  return { anonymized: changes };
 });
 
 app.post('/internal/analytics/aggregate/run', async () => {

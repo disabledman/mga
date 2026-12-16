@@ -64,6 +64,35 @@ CREATE TABLE analytics.DailyClicks (
 );
 GO
 
+-- Visitor rollups, maintained on ingest so visitor reports never scan EventRaw history.
+-- Only real visitors: VisitorId 'anonymous' (no consent) is not recorded.
+-- Visitors: first/last activity (new vs returning; retention purge by LastSeenUtc).
+--   Upsert: FirstSeenUtc = MIN(existing, event time), LastSeenUtc = MAX(existing, event time).
+CREATE TABLE analytics.Visitors (
+    TenantId      NVARCHAR(32)   NOT NULL,
+    SiteId        NVARCHAR(32)   NOT NULL,
+    VisitorId     VARCHAR(64)    NOT NULL,
+    FirstSeenUtc  DATETIME2(3)   NOT NULL,
+    LastSeenUtc   DATETIME2(3)   NOT NULL,
+    CONSTRAINT PK_Visitors PRIMARY KEY (TenantId, SiteId, VisitorId)
+);
+GO
+
+-- DailyVisitors: one row per visitor per active day (StatDate in the site's time zone, like
+-- DailyPageViews). Insert-if-missing on every event.
+CREATE TABLE analytics.DailyVisitors (
+    TenantId     NVARCHAR(32)   NOT NULL,
+    SiteId       NVARCHAR(32)   NOT NULL,
+    StatDate     DATE           NOT NULL,
+    VisitorId    VARCHAR(64)    NOT NULL,
+    CONSTRAINT PK_DailyVisitors PRIMARY KEY (TenantId, SiteId, StatDate, VisitorId)
+);
+GO
+
+CREATE INDEX IX_DailyVisitors_Visitor
+    ON analytics.DailyVisitors (TenantId, SiteId, VisitorId, StatDate);
+GO
+
 CREATE TABLE analytics.HourlySiteStats (
     StatHour     DATETIME2(0)   NOT NULL,
     TenantId     NVARCHAR(32)   NOT NULL,

@@ -11,7 +11,7 @@ import {
   isDevMode,
   listDlq,
   localDate,
-  localDateRangeUtc,
+  localMidnightUtc,
   openDb,
   purgeExpiredEvents,
   replayDlq,
@@ -111,8 +111,42 @@ function requireAdmin(request: { headers: Record<string, unknown> }, reply: { co
   return true;
 }
 
-const VISITOR_FILTER = `visitor_id != 'anonymous' AND visitor_id != ''`;
-const E_VISITOR_FILTER = `e.visitor_id != 'anonymous' AND e.visitor_id != ''`;
+// Visitor report statements (rollup tables only contain countable visitors).
+const countDailyVisitors = db.prepare(
+  `SELECT COUNT(*) AS c FROM daily_visitors WHERE tenant_id = ? AND site_id = ? AND stat_date = ?`
+);
+const countNewVisitors = db.prepare(
+  `SELECT COUNT(*) AS c
+   FROM daily_visitors d
+   JOIN visitors v
+     ON v.tenant_id = d.tenant_id AND v.site_id = d.site_id AND v.visitor_id = d.visitor_id
+     AND v.first_seen_utc >= ?
+   WHERE d.tenant_id = ? AND d.site_id = ? AND d.stat_date = ?`
+);
+const countRetained = db.prepare(
+  `SELECT COUNT(*) AS c
+   FROM daily_visitors c
+   WHERE c.tenant_id = ? AND c.site_id = ? AND c.stat_date = ?
+     AND EXISTS (
+       SELECT 1 FROM daily_visitors r
+       WHERE r.tenant_id = c.tenant_id AND r.site_id = c.site_id AND r.visitor_id = c.visitor_id
+         AND r.stat_date BETWEEN ? AND ?
+     )`
+);
+
+// Rollups are filled on ingest; databases with events from before they existed need a rebuild.
+{
+  const hasEvents = db
+    .prepare(`SELECT 1 AS x FROM event_raw WHERE visitor_id != 'anonymous' AND visitor_id != '' LIMIT 1`)
+    .get();
+  const hasRollup = db.prepare(`SELECT 1 AS x FROM visitors LIMIT 1`).get();
+  if (hasEvents && !hasRollup) {
+    console.warn(
+      '[query-api] Visitor rollups are empty but event_raw has visitors: visitor reports will read 0. ' +
+        'Stop services and run `npm run db:rebuild-aggregates` once.'
+    );
+  }
+}
 
 /** "Today" in the site's time zone (daily tables are bucketed by local date). */
 function siteToday(timeZone: string): string {
@@ -255,80 +289,27 @@ app.get('/v1/reports/visitors', async (request, reply) => {
     return reply.code(400).send({ error: 'invalid_date' });
   }
 
-  // All windows are local calendar days converted to half-open UTC ranges [start, end),
-  // so event_time_utc comparisons can use idx_event_raw_site_time.
+  // Served from the visitor rollups maintained on ingest (daily_visitors, visitors): cost is
+  // proportional to the visitors active on the days involved, never to the event history.
   const cohortDate = addDays(reportDate, -7);
-  const day = localDateRangeUtc(reportDate, reportDate, timeZone);
-  const cohortDay = localDateRangeUtc(cohortDate, cohortDate, timeZone);
-  const returnWindow = localDateRangeUtc(addDays(reportDate, -6), reportDate, timeZone);
+  const dayStartUtc = localMidnightUtc(reportDate, timeZone).toISOString();
 
-  const uniqueRow = db
-    .prepare(
-      `SELECT COUNT(DISTINCT visitor_id) AS c FROM event_raw
-       WHERE tenant_id = ? AND site_id = ? AND ${VISITOR_FILTER}
-         AND event_time_utc >= ? AND event_time_utc < ?`
-    )
-    .get(tenantId, site_id, day.start, day.end) as { c: number };
+  const uniqueRow = countDailyVisitors.get(tenantId, site_id, reportDate) as { c: number };
 
-  // New = active today and never seen before today's local midnight.
-  const newRow = db
-    .prepare(
-      `SELECT COUNT(*) AS c FROM (
-         SELECT visitor_id, MIN(event_time_utc) AS first_seen
-         FROM event_raw
-         WHERE tenant_id = ? AND site_id = ? AND ${VISITOR_FILTER}
-           AND event_time_utc < ?
-         GROUP BY visitor_id
-       ) WHERE first_seen >= ?`
-    )
-    .get(tenantId, site_id, day.end, day.start) as { c: number };
+  // New = active on the report day and first seen at/after that day's local midnight.
+  const newRow = countNewVisitors.get(dayStartUtc, tenantId, site_id, reportDate) as { c: number };
+  const returning = uniqueRow.c - newRow.c;
 
-  // Returning = active today and already seen before today's local midnight.
-  const returningRow = db
-    .prepare(
-      `SELECT COUNT(DISTINCT e.visitor_id) AS c
-       FROM event_raw e
-       WHERE e.tenant_id = ? AND e.site_id = ? AND ${E_VISITOR_FILTER}
-         AND e.event_time_utc >= ? AND e.event_time_utc < ?
-         AND EXISTS (
-           SELECT 1 FROM event_raw p
-           WHERE p.tenant_id = e.tenant_id AND p.site_id = e.site_id
-             AND p.visitor_id = e.visitor_id AND p.event_time_utc < ?
-         )`
-    )
-    .get(tenantId, site_id, day.start, day.end, day.start) as { c: number };
+  const cohortRow = countDailyVisitors.get(tenantId, site_id, cohortDate) as { c: number };
 
-  const cohortRow = db
-    .prepare(
-      `SELECT COUNT(DISTINCT visitor_id) AS c FROM event_raw
-       WHERE tenant_id = ? AND site_id = ? AND ${VISITOR_FILTER}
-         AND event_time_utc >= ? AND event_time_utc < ?`
-    )
-    .get(tenantId, site_id, cohortDay.start, cohortDay.end) as { c: number };
-
-  const retainedRow = db
-    .prepare(
-      `SELECT COUNT(DISTINCT c.visitor_id) AS c
-       FROM (
-         SELECT DISTINCT visitor_id
-         FROM event_raw
-         WHERE tenant_id = ? AND site_id = ? AND ${VISITOR_FILTER}
-           AND event_time_utc >= ? AND event_time_utc < ?
-       ) c
-       INNER JOIN event_raw e ON e.visitor_id = c.visitor_id
-         AND e.tenant_id = ? AND e.site_id = ? AND ${E_VISITOR_FILTER}
-         AND e.event_time_utc >= ? AND e.event_time_utc < ?`
-    )
-    .get(
-      tenantId,
-      site_id,
-      cohortDay.start,
-      cohortDay.end,
-      tenantId,
-      site_id,
-      returnWindow.start,
-      returnWindow.end
-    ) as { c: number };
+  // Retained = active on the cohort day (D-7) and again on any day D-6 .. D.
+  const retainedRow = countRetained.get(
+    tenantId,
+    site_id,
+    cohortDate,
+    addDays(reportDate, -6),
+    reportDate
+  ) as { c: number };
 
   const cohortSize = cohortRow.c;
   const retentionReturned = retainedRow.c;
@@ -342,7 +323,7 @@ app.get('/v1/reports/visitors', async (request, reply) => {
     date: reportDate,
     unique_visitors: uniqueRow.c,
     new_visitors: newRow.c,
-    returning_visitors: returningRow.c,
+    returning_visitors: returning,
     retention_cohort_date: cohortDate,
     retention_cohort_size: cohortSize,
     retention_returned: retentionReturned,

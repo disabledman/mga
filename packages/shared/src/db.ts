@@ -247,6 +247,27 @@ export function initSchema(db: MgaDatabase): void {
       PRIMARY KEY (stat_date, tenant_id, site_id, track_id)
     );
 
+    -- Visitor rollups maintained on ingest, so visitor reports never scan event history.
+    -- visitors: first/last activity per visitor (new vs returning, retention purge).
+    CREATE TABLE IF NOT EXISTS visitors (
+      tenant_id TEXT NOT NULL,
+      site_id TEXT NOT NULL,
+      visitor_id TEXT NOT NULL,
+      first_seen_utc TEXT NOT NULL,
+      last_seen_utc TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, site_id, visitor_id)
+    );
+    -- daily_visitors: one row per visitor per active local day (site time zone).
+    CREATE TABLE IF NOT EXISTS daily_visitors (
+      tenant_id TEXT NOT NULL,
+      site_id TEXT NOT NULL,
+      stat_date TEXT NOT NULL,
+      visitor_id TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, site_id, stat_date, visitor_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_daily_visitors_visitor
+      ON daily_visitors(tenant_id, site_id, visitor_id, stat_date);
+
     CREATE TABLE IF NOT EXISTS hourly_site_stats (
       stat_hour TEXT NOT NULL,
       tenant_id TEXT NOT NULL,

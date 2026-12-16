@@ -141,7 +141,7 @@ npm run db:reset         # 清空全部分析資料後重建 DB（需先停 dev/
 | `siteId` / `writeKey` | `s_demo` / `wk_demo_change_in_production` | 站點識別，須與 DB `analytics_sites` 一致 |
 | `tenantId` | `t_demo` | 租戶 ID（報表查詢用） |
 | `apiHost` | 動態或正式網域 | Collect API 根 URL，**不含** `/v1/collect` |
-| `consentRequired` | `false` | `true` 時須先 `analytics('consent','grant')` 才送事件 |
+| `consentRequired` | `false` | `true` 時須先 `analytics('consent','grant')` 才送事件。同意前 SDK **不讀寫任何 Cookie 或 localStorage**：事件先暫存在記憶體（session id 只存在記憶體），同意後才寫入 `_mga_vid` / `_mga_sid` 並送出，暫存事件併入同一個 session。`consent('deny')` 或 `opt_out` 會刪除既有的 MGA Cookie |
 | `autoTrack` | pageView / clicks / outboundLinks | 自動追蹤 |
 | `clickSelector` | `[data-track], a[href]` | 點擊委派選擇器 |
 | `blockPaths` | `['/account/*']` | 不送事件的路徑 |
@@ -515,7 +515,7 @@ npm run db:init
 | `npm run db:reset` | **全部清空**後重建 DB（開發/測試用） |
 | `npm run db:init` | 僅初始化或修補 schema / `allowed_hosts`（**不刪**既有事件） |
 | `npm run maintenance:purge` | 依保留天數刪除**過期** `event_raw`（非全清） |
-| `npm run db:rebuild-aggregates` | 由 `event_raw` 重算日彙總（依站點時區）與小時彙總；**修改站點 `timezone` 後**或從舊版（UTC 日彙總）升級後執行一次。需先停服務 |
+| `npm run db:rebuild-aggregates` | 由 `event_raw` 重算日彙總（依站點時區）、小時彙總與訪客彙總（`visitors` / `daily_visitors`）；**修改站點 `timezone` 後**、從舊版升級後（含加入訪客彙總的版本）執行一次。需先停服務。Query API 啟動時若發現訪客彙總是空的但已有事件，會提示執行 |
 
 若已對接**公司真實 MSSQL API**，本機 `db:reset` 只清 SQLite；遠端 `analytics.EventRaw` 與彙總表需依公司維運流程另行處理。
 

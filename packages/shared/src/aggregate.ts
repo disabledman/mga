@@ -1,6 +1,11 @@
 import { withTransaction, type MgaDatabase } from './db.js';
 import { localDate, normalizeTimeZone } from './time.js';
 
+/** Visitors without consent share 'anonymous'; they are not individual visitors. */
+export function isCountableVisitor(visitorId: string | null | undefined): boolean {
+  return Boolean(visitorId) && visitorId !== 'anonymous';
+}
+
 /** DailyClicks.TrackId is NVARCHAR(128). */
 export const TRACK_ID_MAX = 128;
 
@@ -49,8 +54,8 @@ export function isLegacyLinkPageView(eventName: string, propertiesJson: string |
 }
 
 /**
- * Rebuild daily_page_views, daily_clicks (site-local dates) and hourly_site_stats (UTC hours)
- * from event_raw.
+ * Rebuild daily_page_views, daily_clicks, daily_visitors (site-local dates), visitors and
+ * hourly_site_stats (UTC hours) from event_raw.
  * Run after changing a site's timezone or upgrading from UTC-bucketed daily stats.
  */
 export function rebuildDailyAggregates(db: MgaDatabase): {
@@ -58,6 +63,8 @@ export function rebuildDailyAggregates(db: MgaDatabase): {
   page_view_rows: number;
   click_rows: number;
   hourly_rows: number;
+  visitor_rows: number;
+  daily_visitor_rows: number;
   skipped_link_page_views: number;
 } {
   const sites = db.prepare(`SELECT site_id, timezone FROM analytics_sites`).all() as {
@@ -74,7 +81,8 @@ export function rebuildDailyAggregates(db: MgaDatabase): {
 
   const rows = db
     .prepare(
-      `SELECT tenant_id, site_id, event_name, event_time_utc, page_path, track_id, properties_json
+      `SELECT tenant_id, site_id, event_name, event_time_utc, page_path, track_id, properties_json,
+              visitor_id
        FROM event_raw`
     )
     .all() as {
@@ -85,11 +93,16 @@ export function rebuildDailyAggregates(db: MgaDatabase): {
     page_path: string | null;
     track_id: string | null;
     properties_json: string | null;
+    visitor_id: string;
   }[];
+  const dailyVisitors = new Set<string>();
 
   for (const r of rows) {
     events += 1;
     const date = localDate(r.event_time_utc, tzBySite.get(r.site_id) ?? normalizeTimeZone(undefined));
+    if (isCountableVisitor(r.visitor_id)) {
+      dailyVisitors.add(JSON.stringify([r.tenant_id, r.site_id, date, r.visitor_id]));
+    }
     const legacyLinkPv = isLegacyLinkPageView(r.event_name, r.properties_json);
     if (legacyLinkPv) skipped += 1;
     if (r.event_name === 'page_view' && r.page_path && !legacyLinkPv) {
@@ -124,10 +137,32 @@ export function rebuildDailyAggregates(db: MgaDatabase): {
      VALUES (?, ?, ?, ?, ?, ?)`
   );
 
+  const insertDailyVisitor = db.prepare(
+    `INSERT INTO daily_visitors (tenant_id, site_id, stat_date, visitor_id) VALUES (?, ?, ?, ?)`
+  );
+  let visitorRows = 0;
+
   withTransaction(db, () => {
     db.exec(`DELETE FROM daily_page_views`);
     db.exec(`DELETE FROM daily_clicks`);
     db.exec(`DELETE FROM hourly_site_stats`);
+    db.exec(`DELETE FROM daily_visitors`);
+    db.exec(`DELETE FROM visitors`);
+    visitorRows = Number(
+      db
+        .prepare(
+          `INSERT INTO visitors (tenant_id, site_id, visitor_id, first_seen_utc, last_seen_utc)
+           SELECT tenant_id, site_id, visitor_id, MIN(event_time_utc), MAX(event_time_utc)
+           FROM event_raw
+           WHERE visitor_id != 'anonymous' AND visitor_id != ''
+           GROUP BY tenant_id, site_id, visitor_id`
+        )
+        .run().changes
+    );
+    for (const key of dailyVisitors) {
+      const [t, s, d, v] = JSON.parse(key) as string[];
+      insertDailyVisitor.run(t, s, d, v);
+    }
     for (const [key, h] of hourly) {
       const [hr, t, s] = JSON.parse(key) as string[];
       insertHourly.run(hr, t, s, h.pv, h.cl, h.cu);
@@ -147,6 +182,8 @@ export function rebuildDailyAggregates(db: MgaDatabase): {
     page_view_rows: pv.size,
     click_rows: clicks.size,
     hourly_rows: hourly.size,
+    visitor_rows: visitorRows,
+    daily_visitor_rows: dailyVisitors.size,
     skipped_link_page_views: skipped,
   };
 }

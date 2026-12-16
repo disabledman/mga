@@ -111,16 +111,33 @@ function getVisitorId(): string {
   return vid;
 }
 
+/** Session id kept in memory only, used until consent is granted. */
+let memorySessionId: string | null = null;
+
 /**
- * The cookie itself carries the inactivity timeout (max-age = 30 min, renewed on every event),
- * so the session survives full page loads and is shared across tabs; once the cookie expires
- * the next event starts a new session.
+ * With consent, the cookie itself carries the inactivity timeout (max-age = 30 min, renewed on
+ * every event), so the session survives full page loads and is shared across tabs; once the
+ * cookie expires the next event starts a new session.
+ *
+ * Without consent nothing is read from or written to the device (ePrivacy covers both): the
+ * session id lives in memory for this page only.
  */
 function getSessionId(): string {
-  let sid = readCookie(COOKIE_SESSION);
-  if (!sid) sid = hashId();
+  if (consent !== 'granted') {
+    if (!memorySessionId) memorySessionId = hashId();
+    return memorySessionId;
+  }
+  const sid = readCookie(COOKIE_SESSION) ?? memorySessionId ?? hashId();
+  memorySessionId = sid;
   writeCookie(COOKIE_SESSION, sid, SESSION_TIMEOUT_SEC);
   return sid;
+}
+
+/** Remove MGA cookies (consent denied / opt-out). */
+function clearCookies(): void {
+  for (const name of [COOKIE_VISITOR, COOKIE_SESSION]) {
+    document.cookie = `${name}=; path=/; max-age=0; SameSite=Lax`;
+  }
 }
 
 function maskUrl(url: string): string {
@@ -287,12 +304,15 @@ function enqueue(ev: QueuedEvent, holdUntilConsent = false): void {
 function flushPending(): void {
   if (consent !== 'granted') return;
   const visitorId = getVisitorId();
+  // Continue an existing session cookie if there is one; held events join that session.
+  const sessionId = getSessionId();
   // Held events were sampled by session; re-decide by visitor now that we have one.
   const sampled = inSample(visitorId);
   for (const ev of pendingBuffer) {
     if (!sampled) continue;
     ev.consent_granted = true;
     ev.visitor_id = visitorId;
+    ev.session_id = sessionId;
     queue.push(ev);
   }
   pendingBuffer = [];
@@ -608,6 +628,7 @@ function processCommand(args: Command): void {
         queue = [];
         pendingBuffer = [];
         clearUnsent();
+        clearCookies();
       } else consent = state as ConsentState;
       break;
     }
@@ -640,6 +661,7 @@ function processCommand(args: Command): void {
       queue = [];
       pendingBuffer = [];
       clearUnsent();
+      clearCookies();
       break;
     }
     case 'flush': {
