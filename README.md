@@ -228,6 +228,18 @@ cp .env.example .env     # 依正式環境修改（見下方）
 
 `.env.example` 不會自動載入，需複製為 `.env` 並以 PM2 `env_file`、systemd `EnvironmentFile` 或 shell 匯出變數。
 
+> **必填密鑰，未設定就無法啟動。** 只有 `npm run dev` 會帶入開發用預設值（設定 `MGA_DEV_MODE=1`）。其他啟動方式（`npm run start`、PM2、systemd）若下列變數**未設定、仍是開發預設值或 `<...>` 佔位字串、或長度不足**，服務會印出原因並以 exit code 1 結束：
+>
+> | 變數 | 使用的服務 | 最短長度 |
+> |------|------------|----------|
+> | `MGA_MSSQL_API_TOKEN` | writer、query-api、mock-mssql-api | 16 |
+> | `MGA_ADMIN_TOKEN` | query-api | 24 |
+> | `MGA_DASHBOARD_API_KEY` | dashboard（不可為 Demo key） | — |
+>
+> 產生隨機值：`node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"`
+>
+> 另外，非開發模式下若 DB 內 Demo 報表 key（`rk_demo_change_in_production`）仍為啟用，query-api 也會拒絕啟動；Demo key 只會在 `npm run dev` 時自動建立。
+
 ### 2. 環境變數（`.env` 範例）
 
 ```env
@@ -235,12 +247,12 @@ MGA_DB_PATH=./data/mga.db
 MGA_COLLECTOR_PORT=7080
 MGA_MSSQL_API_PORT=7090
 MGA_MSSQL_API_URL=http://127.0.0.1:7090/internal/analytics/events/batch
-MGA_MSSQL_API_TOKEN=<正式 token>
+MGA_MSSQL_API_TOKEN=<正式 token，至少 16 字元>
 MGA_QUERY_PORT=7100
 MGA_QUERY_URL=http://127.0.0.1:7100
 MGA_DASHBOARD_PORT=7808
 MGA_DASHBOARD_API_KEY=<報表 API key，見下方「報表 API 金鑰」>
-MGA_ADMIN_TOKEN=<admin token>
+MGA_ADMIN_TOKEN=<admin token，至少 24 字元>
 MGA_IP_MODE=anonymized
 ```
 
@@ -360,7 +372,7 @@ npm run apikey:create -- t_prod "Pmatch dashboard"
 UPDATE analytics_api_keys SET is_active = 0 WHERE key_prefix = 'rk_AbCdE';
 ```
 
-新 DB 會自動建立 Demo key `rk_demo_change_in_production`（tenant `t_demo`），Dashboard 預設使用它；正式環境請建立新 key、設定 `MGA_DASHBOARD_API_KEY`，並停用 Demo key。Dashboard 在伺服器端帶 key 代理請求，key 不會送到瀏覽器。
+`npm run dev` 時會自動建立 Demo key `rk_demo_change_in_production`（tenant `t_demo`），Dashboard 開發時預設使用它。正式環境必須建立新 key 並設定 `MGA_DASHBOARD_API_KEY`；若 DB 是從開發環境沿用、Demo key 仍啟用，query-api 會拒絕啟動，需先執行上方的停用 SQL（`key_prefix = 'rk_demo_'`）。Dashboard 在伺服器端帶 key 代理請求，key 不會送到瀏覽器。
 
 #### 更新既有站（UPDATE）
 
@@ -493,7 +505,7 @@ npm run diag:pipeline
 # DB 初始化、LAN allowed_hosts、reclaim 卡住佇列（不刪既有資料）
 npm run db:init
 
-# DLQ 重放（需 x-admin-token）
+# DLQ 重放（需 x-admin-token；admin-dev-token 僅限 npm run dev，正式區用 MGA_ADMIN_TOKEN）
 curl -X POST http://localhost:7100/v1/admin/dlq/replay -H "x-admin-token: admin-dev-token"
 
 # GDPR 匯出 / 刪除 visitor（僅限該 key 所屬 tenant 的資料）

@@ -7,24 +7,43 @@ import {
   getQueueDepth,
   getSiteTimeZone,
   initSchema,
+  isDemoReadKeyActive,
+  isDevMode,
   listDlq,
   localDate,
   localDateRangeUtc,
   openDb,
   purgeExpiredEvents,
   replayDlq,
+  requireSecrets,
   resolveTenantByApiKey,
+  safeEqual,
 } from '@mga/shared';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
 const PORT = Number(process.env.MGA_QUERY_PORT ?? 7100);
 // MGA_MSSQL_API_URL may be the full batch endpoint (as the Writer uses it); privacy calls need its origin.
 const MSSQL_API_ORIGIN = new URL(process.env.MGA_MSSQL_API_URL ?? 'http://localhost:7090').origin;
-const MSSQL_API_TOKEN = process.env.MGA_MSSQL_API_TOKEN ?? 'dev-token-change-me';
-const ADMIN_TOKEN = process.env.MGA_ADMIN_TOKEN ?? 'admin-dev-token';
+const { MGA_MSSQL_API_TOKEN: MSSQL_API_TOKEN, MGA_ADMIN_TOKEN: ADMIN_TOKEN } = requireSecrets(
+  'query-api',
+  {
+    MGA_MSSQL_API_TOKEN: { minLength: 16 },
+    MGA_ADMIN_TOKEN: { minLength: 24 },
+  }
+);
 
 const db = openDb();
 initSchema(db);
+
+if (!isDevMode() && isDemoReadKeyActive(db)) {
+  console.error(
+    '[query-api] Refusing to start: the public demo report key (rk_demo_change_in_production) is active.\n' +
+      '  Create a real key:  npm run apikey:create -- <tenant_id> "<name>"\n' +
+      "  Then disable demo:  UPDATE analytics_api_keys SET is_active = 0 WHERE key_prefix = 'rk_demo_';\n" +
+      '  (Local development: use `npm run dev`.)'
+  );
+  process.exit(1);
+}
 
 const app = Fastify({ logger: true });
 await app.register(cors, { origin: true });
@@ -85,7 +104,7 @@ function parseVisitorId(raw: string): string | null {
 
 function requireAdmin(request: { headers: Record<string, unknown> }, reply: { code: (n: number) => { send: (b: unknown) => unknown } }): boolean {
   const token = request.headers['x-admin-token'] as string | undefined;
-  if (token !== ADMIN_TOKEN) {
+  if (!safeEqual(token, ADMIN_TOKEN)) {
     reply.code(401).send({ error: 'admin_unauthorized' });
     return false;
   }

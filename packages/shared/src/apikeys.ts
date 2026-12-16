@@ -30,6 +30,14 @@ export function createApiKey(db: MgaDatabase, tenantId: string, name: string): s
   return key;
 }
 
+/** True if the public demo read key is still active (must not be in a deployed DB). */
+export function isDemoReadKeyActive(db: MgaDatabase): boolean {
+  const row = db
+    .prepare(`SELECT 1 AS ok FROM analytics_api_keys WHERE key_hash = ? AND is_active = 1`)
+    .get(hashApiKey(DEMO_READ_KEY));
+  return Boolean(row);
+}
+
 /** Tenant of an active key, or null. */
 export function resolveTenantByApiKey(db: MgaDatabase, key: string | undefined): string | null {
   if (!key || key.length < 8 || key.length > 128) return null;

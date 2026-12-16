@@ -8,14 +8,18 @@ import {
   localDate,
   mssqlBatchRequestSchema,
   openDb,
+  requireSecrets,
   resolveAggregateTrackId,
+  safeEqual,
   utcStatHour,
   withTransaction,
   type MssqlEventDto,
 } from '@mga/shared';
 
 const PORT = Number(process.env.MGA_MSSQL_API_PORT ?? 7090);
-const API_TOKEN = process.env.MGA_MSSQL_API_TOKEN ?? 'dev-token-change-me';
+const { MGA_MSSQL_API_TOKEN: API_TOKEN } = requireSecrets('mock-mssql-api', {
+  MGA_MSSQL_API_TOKEN: { minLength: 16 },
+});
 
 const db = openDb();
 initSchema(db);
@@ -149,7 +153,7 @@ const app = Fastify({ logger: true });
 app.addHook('onRequest', async (request, reply) => {
   if (request.url === '/health') return;
   const auth = request.headers.authorization;
-  if (auth !== `Bearer ${API_TOKEN}`) {
+  if (!safeEqual(auth, `Bearer ${API_TOKEN}`)) {
     return reply.code(401).send({ error: 'unauthorized' });
   }
 });

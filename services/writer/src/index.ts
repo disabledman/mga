@@ -7,6 +7,7 @@ import {
   initSchema,
   openDb,
   reclaimStuckProcessing,
+  requireSecrets,
   toMssqlDto,
   type AnalyticsEvent,
   type MssqlBatchRequest,
@@ -17,7 +18,9 @@ const BATCH_SIZE = Number(process.env.MGA_WRITER_BATCH_SIZE ?? 200);
 const MAX_ATTEMPTS = Number(process.env.MGA_WRITER_MAX_ATTEMPTS ?? 5);
 const MSSQL_API_URL =
   process.env.MGA_MSSQL_API_URL ?? 'http://localhost:7090/internal/analytics/events/batch';
-const MSSQL_API_TOKEN = process.env.MGA_MSSQL_API_TOKEN ?? 'dev-token-change-me';
+const { MGA_MSSQL_API_TOKEN: MSSQL_API_TOKEN } = requireSecrets('writer', {
+  MGA_MSSQL_API_TOKEN: { minLength: 16 },
+});
 
 const db = openDb();
 initSchema(db);

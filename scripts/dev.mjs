@@ -62,7 +62,8 @@ function prefixLine(name, line) {
 function startService({ name, args, cwd = root }) {
   const child = spawn(process.execPath, args, {
     cwd,
-    env: process.env,
+    // Dev mode: services may fall back to public dev secrets (see packages/shared/src/secrets.ts).
+    env: { ...process.env, MGA_DEV_MODE: process.env.MGA_DEV_MODE ?? '1' },
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
   });

@@ -8,3 +8,4 @@ export * from './dlq.js';
 export * from './time.js';
 export * from './aggregate.js';
 export * from './apikeys.js';
+export * from './secrets.js';

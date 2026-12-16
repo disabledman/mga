@@ -227,8 +227,9 @@ export function initSchema(db: MgaDatabase): void {
     );
   }
 
+  // The public demo read key is only seeded under `npm run dev` (MGA_DEV_MODE=1).
   const keyCount = db.prepare('SELECT COUNT(*) AS c FROM analytics_api_keys').get() as { c: number };
-  if (keyCount.c === 0) {
+  if (keyCount.c === 0 && process.env.MGA_DEV_MODE === '1') {
     db.prepare(`
       INSERT INTO analytics_api_keys (key_hash, key_prefix, tenant_id, name, is_active)
       VALUES (?, ?, ?, ?, 1)
