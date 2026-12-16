@@ -18,6 +18,7 @@ import {
   requireSecrets,
   resolveTenantByApiKey,
   safeEqual,
+  fastifyLogOptions,
 } from '@mga/shared';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
@@ -45,7 +46,7 @@ if (!isDevMode() && isDemoReadKeyActive(db)) {
   process.exit(1);
 }
 
-const app = Fastify({ logger: true });
+const app = Fastify(fastifyLogOptions());
 await app.register(cors, { origin: true });
 
 declare module 'fastify' {
@@ -370,14 +371,16 @@ app.delete('/v1/privacy/visitors/:visitorId', async (request, reply) => {
 
 app.post('/v1/admin/purge', async (request, reply) => {
   if (!requireAdmin(request, reply)) return;
-  const result = purgeExpiredEvents(db);
+  const result = await purgeExpiredEvents(db);
   return { ok: true, ...result };
 });
 
 app.get('/v1/admin/dlq', async (request, reply) => {
   if (!requireAdmin(request, reply)) return;
-  const { limit = '50' } = request.query as { limit?: string };
-  return { items: listDlq(db, Number(limit)) };
+  const { limit } = request.query as { limit?: string };
+  // Bounded: each DLQ row carries a full event payload.
+  const n = Math.min(Math.max(Math.trunc(Number(limit ?? 50)) || 50, 1), 500);
+  return { items: listDlq(db, n) };
 });
 
 app.post('/v1/admin/dlq/replay', async (request, reply) => {

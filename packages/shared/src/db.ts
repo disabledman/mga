@@ -81,7 +81,23 @@ export function openDb(dbPath = resolveDbPath()): MgaDatabase {
   const busyMs = Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : DEFAULT_BUSY_MS;
   db.exec(`PRAGMA busy_timeout = ${busyMs}`);
   busyMsByDb.set(db, busyMs);
+  // Cap the WAL file: after each checkpoint resets it, SQLite truncates it to this size, so a
+  // burst (or a long reader delaying checkpoints) cannot leave a huge WAL behind for good.
+  const walLimitMb = Number(process.env.MGA_DB_WAL_LIMIT_MB ?? 64);
+  if (Number.isFinite(walLimitMb) && walLimitMb > 0) {
+    db.exec(`PRAGMA journal_size_limit = ${Math.floor(walLimitMb * 1024 * 1024)}`);
+  }
   return db;
+}
+
+/** Run `fn` with busy_timeout = 0 (fail fast instead of blocking the event loop). */
+export function withoutBusyWait<T>(db: MgaDatabase, fn: () => T): T {
+  db.exec('PRAGMA busy_timeout = 0');
+  try {
+    return fn();
+  } finally {
+    db.exec(`PRAGMA busy_timeout = ${busyMsByDb.get(db) ?? DEFAULT_BUSY_MS}`);
+  }
 }
 
 function runInTransaction<T>(db: MgaDatabase, fn: () => T): T {
@@ -438,6 +454,18 @@ export function getSiteTimeZone(db: MgaDatabase, siteId: string): string {
     | { timezone: string }
     | undefined;
   return normalizeTimeZone(row?.timezone);
+}
+
+/**
+ * Cheap upper bound of queued rows (pending + processing): MAX(id) - MIN(id) + 1 reads the two
+ * ends of the rowid B-tree (O(log n)), unlike COUNT(*) which scans the whole queue.
+ */
+export function estimateQueueDepth(db: MgaDatabase): number {
+  const row = db.prepare(`SELECT MIN(id) AS mn, MAX(id) AS mx FROM event_queue`).get() as {
+    mn: number | null;
+    mx: number | null;
+  };
+  return row.mx === null || row.mn === null ? 0 : row.mx - row.mn + 1;
 }
 
 export function getQueueDepth(db: MgaDatabase): number {

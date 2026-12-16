@@ -298,6 +298,22 @@ pm2 start npm --name mga-dashboard -- run start -w @mga/dashboard
 pm2 save
 ```
 
+**避免磁碟被寫滿（正式區必做）：**
+
+1. **Log 輪替**：PM2 預設把 stdout 無限期寫進 `~/.pm2/logs`。請安裝 `pm2-logrotate`：
+
+   ```bash
+   pm2 install pm2-logrotate
+   pm2 set pm2-logrotate:max_size 50M
+   pm2 set pm2-logrotate:retain 14
+   pm2 set pm2-logrotate:compress true
+   ```
+
+   服務預設**不記錄每個請求**（`MGA_LOG_REQUESTS=1` 才開，除錯用），`collect accepted` 等逐筆訊息只在 `MGA_LOG_LEVEL=debug` 輸出；被拒的 origin 每站每 host 每分鐘最多記一次。
+2. **佇列上限**：Writer 停擺或儲存 API 拒絕時，佇列（`event_queue`）達 `MGA_QUEUE_MAX_DEPTH`（預設 500000 筆，約 0.5～1 GB）後 Collector 回 `503 queue_full`（帶 `Retry-After: 60`），每分鐘記一次 error log；SDK 會在瀏覽器端退避重試。`GET /health` 的 `queue_depth_estimate` / `queue_max_depth` 可監控。
+3. **自動清理**：Writer 啟動 1 分鐘後與之後每 `MGA_MAINTENANCE_INTERVAL_HOURS`（預設 24）小時執行一次清理：刪除超過 `MGA_RETENTION_DAYS`（預設 395 天）的 `event_raw`、訪客彙總，超過 `MGA_DLQ_RETENTION_DAYS`（預設 30 天，`0` 為永久保留）的 DLQ，並截斷 WAL。分批刪除，不會長時間鎖住資料庫。刪除後 SQLite 會重複利用空出的頁面，檔案在穩定狀態下不再成長（不會自動縮小；要縮小需停服務後 `VACUUM`）。
+4. **WAL 上限**：每次 checkpoint 後 WAL 檔最多保留 `MGA_DB_WAL_LIMIT_MB`（預設 64）MB。
+
 ### 4. 對外與 Nginx（僅 Collector）
 
 正式頁嵌入 SDK 指向 GA 網域，**不必**暴露 Dashboard / Query 埠：
@@ -514,7 +530,7 @@ npm run db:init
 |------|------|
 | `npm run db:reset` | **全部清空**後重建 DB（開發/測試用） |
 | `npm run db:init` | 僅初始化或修補 schema / `allowed_hosts`（**不刪**既有事件） |
-| `npm run maintenance:purge` | 依保留天數刪除**過期** `event_raw`（非全清） |
+| `npm run maintenance:purge` | 手動執行一次 Writer 每日自動做的清理（過期 `event_raw`、訪客彙總、DLQ，截斷 WAL；非全清） |
 | `npm run db:rebuild-aggregates` | 由 `event_raw` 重算日彙總（依站點時區）、小時彙總與訪客彙總（`visitors` / `daily_visitors`）；**修改站點 `timezone` 後**、從舊版升級後（含加入訪客彙總的版本）執行一次。需先停服務。Query API 啟動時若發現訪客彙總是空的但已有事件，會提示執行 |
 
 若已對接**公司真實 MSSQL API**，本機 `db:reset` 只清 SQLite；遠端 `analytics.EventRaw` 與彙總表需依公司維運流程另行處理。

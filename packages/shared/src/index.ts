@@ -12,3 +12,4 @@ export * from './secrets.js';
 export * from './proxy.js';
 export * from './ratelimit.js';
 export * from './eventtime.js';
+export * from './logging.js';

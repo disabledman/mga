@@ -7,6 +7,7 @@ import {
   failQueueIds,
   initSchema,
   openDb,
+  purgeExpiredEvents,
   reclaimStuckProcessing,
   releaseQueueIds,
   requireSecrets,
@@ -65,7 +66,10 @@ async function postBatch(batch: MssqlBatchRequest): Promise<PostOutcome> {
     });
     if (res.status === 200 || res.status === 204 || res.status === 409) return { kind: 'ok' };
     const text = (await res.text().catch(() => '')).slice(0, 1000);
-    if (res.status === 400 || res.status === 422) return { kind: 'invalid', error: `HTTP ${res.status} ${text}` };
+    // 413: batch too large for the storage API; bisecting shrinks it like a 400 does.
+    if (res.status === 400 || res.status === 413 || res.status === 422) {
+      return { kind: 'invalid', error: `HTTP ${res.status} ${text}` };
+    }
     if (res.status === 408 || res.status === 429 || res.status >= 500) {
       return { kind: 'retryable', error: `HTTP ${res.status} ${text}`, status: res.status };
     }
@@ -198,6 +202,25 @@ async function processOnce(): Promise<void> {
 }
 
 console.log(`Writer polling every ${POLL_MS}ms -> ${MSSQL_API_URL}`);
+
+// Daily retention cleanup (event_raw / visitor rollups / old DLQ rows, WAL truncate). The Writer
+// always runs and owns the queue, so it hosts the schedule; 0 disables it (then run
+// `npm run maintenance:purge` from cron instead).
+const MAINTENANCE_HOURS = Number(process.env.MGA_MAINTENANCE_INTERVAL_HOURS ?? 24);
+async function maintenance(): Promise<void> {
+  try {
+    const started = Date.now();
+    const result = await purgeExpiredEvents(db);
+    console.log(`[writer] maintenance done in ${Date.now() - started}ms`, result);
+  } catch (err) {
+    console.error('[writer] maintenance failed (will retry next interval):', err);
+  }
+}
+if (Number.isFinite(MAINTENANCE_HOURS) && MAINTENANCE_HOURS > 0) {
+  setTimeout(() => void maintenance(), 60_000); // first run shortly after start
+  setInterval(() => void maintenance(), MAINTENANCE_HOURS * 3_600_000);
+  console.log(`[writer] maintenance every ${MAINTENANCE_HOURS}h`);
+}
 
 async function loop(): Promise<void> {
   for (;;) {

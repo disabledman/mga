@@ -2,5 +2,5 @@ import { initSchema, openDb, purgeExpiredEvents } from '../packages/shared/dist/
 
 const db = openDb();
 initSchema(db);
-const result = purgeExpiredEvents(db);
+const result = await purgeExpiredEvents(db);
 console.log('Retention purge:', result);

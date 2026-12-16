@@ -8,7 +8,10 @@ import {
   collectPayloadSchema,
   correctEventTime,
   createTrustProxy,
+  createThrottledLogger,
   enqueueEvents,
+  estimateQueueDepth,
+  fastifyLogOptions,
   FixedWindowRateLimiter,
   getProcessingDepth,
   getQueueDepth,
@@ -98,8 +101,27 @@ const visitorLimiter = new FixedWindowRateLimiter(
 ipLimiter.startSweeper();
 visitorLimiter.startSweeper();
 
+// Backpressure: when the Writer cannot drain the queue (down, storage API refusing), stop
+// accepting before the disk fills. The SDK retries 5xx with backoff and keeps events in memory.
+const QUEUE_MAX_DEPTH = envInt('MGA_QUEUE_MAX_DEPTH', 500_000);
+let queueDepthEstimate = estimateQueueDepth(db);
+setInterval(() => {
+  try {
+    queueDepthEstimate = estimateQueueDepth(db);
+  } catch {
+    /* keep last value */
+  }
+}, 1000).unref();
+const logThrottled = createThrottledLogger(60_000);
+
 // request.ip honors X-Forwarded-For only for hops coming from a trusted proxy.
-const app = Fastify({ logger: true, trustProxy: (address: string) => trustProxy.trust(address) });
+// bodyLimit: 50 events at schema maximums stay well below 256 KB; larger bodies are rejected
+// before JSON parsing costs CPU.
+const app = Fastify({
+  ...fastifyLogOptions(),
+  bodyLimit: 256 * 1024,
+  trustProxy: (address: string) => trustProxy.trust(address),
+});
 
 await app.register(cors, {
   origin: true,
@@ -113,6 +135,8 @@ app.get('/health', async () => {
     ok: true,
     db_path: DB_PATH,
     queue_depth: getQueueDepth(db),
+    queue_depth_estimate: queueDepthEstimate,
+    queue_max_depth: QUEUE_MAX_DEPTH,
     processing_depth: getProcessingDepth(db),
     rate_limit_keys: { ip: ipLimiter.size, visitor: visitorLimiter.size },
     demo_allowed_hosts: allowed,
@@ -168,6 +192,23 @@ async function handleCollect(request: FastifyRequest, reply: FastifyReply) {
 
   const receivedAtMs = Date.now();
   const { site_id, write_key, events, sent_at } = parsed.data;
+
+  // Cheap rejections first, and without logging, so a flood cannot fill the disk with logs.
+  // Client IP as resolved by Fastify: X-Forwarded-For counts only via trusted proxies.
+  const rawIp = request.ip;
+  if (!ipLimiter.hit(`${site_id}:ip:${rateLimitIpKey(rawIp)}`)) {
+    return reply.code(429).send({ error: 'rate_limited', scope: 'ip' });
+  }
+  if (queueDepthEstimate >= QUEUE_MAX_DEPTH) {
+    logThrottled('queue_full', () =>
+      request.log.error(
+        { queue_depth_estimate: queueDepthEstimate, queue_max_depth: QUEUE_MAX_DEPTH },
+        'queue full: rejecting collect with 503 (is the Writer running and the storage API reachable?)'
+      )
+    );
+    return reply.header('Retry-After', '60').code(503).send({ error: 'queue_full' });
+  }
+
   const site = loadSite(site_id);
   if (!site || site.write_key !== write_key) {
     return reply.code(401).send({ error: 'unauthorized' });
@@ -185,17 +226,13 @@ async function handleCollect(request: FastifyRequest, reply: FastifyReply) {
     host = '';
   }
   if (host && !hostMatchesAllowed(host, site.allowed_hosts)) {
-    request.log.warn(
-      { host, allowed_hosts: site.allowed_hosts, db_path: DB_PATH },
-      'origin_not_allowed'
+    logThrottled(`origin:${site_id}:${host}`, () =>
+      request.log.warn(
+        { host, allowed_hosts: site.allowed_hosts, db_path: DB_PATH },
+        'origin_not_allowed (logged once per minute per site/host)'
+      )
     );
     return reply.code(403).send({ error: 'origin_not_allowed', host, allowed_hosts: site.allowed_hosts });
-  }
-
-  // Client IP as resolved by Fastify: X-Forwarded-For counts only via trusted proxies.
-  const rawIp = request.ip;
-  if (!ipLimiter.hit(`${site_id}:ip:${rateLimitIpKey(rawIp)}`)) {
-    return reply.code(429).send({ error: 'rate_limited', scope: 'ip' });
   }
 
   // Bot filtering uses the UA the server actually received, not the one in the JSON payload.
@@ -227,7 +264,7 @@ async function handleCollect(request: FastifyRequest, reply: FastifyReply) {
     if (e.visitor_id !== 'anonymous' && !visitorLimiter.hit(`${site_id}:vid:${e.visitor_id}`)) continue;
     accepted.push({ ...e, timestamp });
   }
-  if (tooOld) request.log.info({ site_id, too_old: tooOld, skew_ms: skewMs }, 'collect dropped stale events');
+  if (tooOld) request.log.debug({ site_id, too_old: tooOld, skew_ms: skewMs }, 'collect dropped stale events');
 
   if (accepted.length === 0) {
     return reply.code(204).send();
@@ -246,8 +283,10 @@ async function handleCollect(request: FastifyRequest, reply: FastifyReply) {
   }));
 
   await enqueueEvents(db, enriched);
-  request.log.info(
-    { site_id, count: accepted.length, queue_depth: getQueueDepth(db) },
+  // Per-request success logs only at debug level (MGA_LOG_LEVEL=debug); no COUNT(*) per request.
+  queueDepthEstimate += accepted.length;
+  request.log.debug(
+    { site_id, count: accepted.length, queue_depth_estimate: queueDepthEstimate },
     'collect accepted'
   );
   return reply.code(204).send();
