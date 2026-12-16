@@ -3,10 +3,12 @@ import {
   ackQueueIds,
   analyticsEventSchema,
   claimQueueBatch,
+  deadLetterQueueRows,
   failQueueIds,
   initSchema,
   openDb,
   reclaimStuckProcessing,
+  releaseQueueIds,
   requireSecrets,
   toMssqlDto,
   type AnalyticsEvent,
@@ -36,7 +38,21 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function postBatch(batch: MssqlBatchRequest): Promise<{ ok: boolean; retryable: boolean; error?: string; status?: number }> {
+/**
+ * How the storage API answered:
+ * - ok: stored (409 = already stored, idempotent).
+ * - invalid: 400, the batch contains bad data; bisect to find the bad events.
+ * - retryable: network error, 429, 5xx; retry later with backoff (counts an attempt).
+ * - config: 401/403/404 etc.; our credentials/URL are wrong, the data is fine: release
+ *   without counting an attempt so nothing drains into the DLQ while ops fix the config.
+ */
+type PostOutcome =
+  | { kind: 'ok' }
+  | { kind: 'invalid'; error: string }
+  | { kind: 'retryable'; error: string; status?: number }
+  | { kind: 'config'; error: string; status: number };
+
+async function postBatch(batch: MssqlBatchRequest): Promise<PostOutcome> {
   try {
     const res = await fetch(MSSQL_API_URL, {
       method: 'POST',
@@ -45,80 +61,139 @@ async function postBatch(batch: MssqlBatchRequest): Promise<{ ok: boolean; retry
         Authorization: `Bearer ${MSSQL_API_TOKEN}`,
       },
       body: JSON.stringify(batch),
+      signal: AbortSignal.timeout(30_000),
     });
-
-    if (res.status === 200 || res.status === 204) {
-      return { ok: true, retryable: false, status: res.status };
+    if (res.status === 200 || res.status === 204 || res.status === 409) return { kind: 'ok' };
+    const text = (await res.text().catch(() => '')).slice(0, 1000);
+    if (res.status === 400 || res.status === 422) return { kind: 'invalid', error: `HTTP ${res.status} ${text}` };
+    if (res.status === 408 || res.status === 429 || res.status >= 500) {
+      return { kind: 'retryable', error: `HTTP ${res.status} ${text}`, status: res.status };
     }
-    if (res.status === 400) {
-      const text = await res.text();
-      return { ok: false, retryable: false, error: `400 ${text}`, status: res.status };
-    }
-    if (res.status === 409) {
-      return { ok: true, retryable: false, status: res.status };
-    }
-    if (res.status === 429 || res.status === 503 || res.status >= 500) {
-      return { ok: false, retryable: true, error: `HTTP ${res.status}`, status: res.status };
-    }
-    return { ok: false, retryable: false, error: `HTTP ${res.status}`, status: res.status };
+    return { kind: 'config', error: `HTTP ${res.status} ${text}`, status: res.status };
   } catch (err) {
-    return { ok: false, retryable: true, error: String(err) };
+    return { kind: 'retryable', error: String(err) };
   }
 }
 
-function applyBackoff(status?: number): void {
-  const base = status === 429 ? 5000 : 2000;
-  const jitter = Math.floor(Math.random() * 1000);
-  backoffUntil = Date.now() + base + jitter;
+function applyBackoff(ms: number): void {
+  backoffUntil = Date.now() + ms + Math.floor(Math.random() * 1000);
+}
+
+interface Item {
+  id: number;
+  event: AnalyticsEvent;
+}
+
+interface DeliveryResult {
+  delivered: number[];
+  invalid: { id: number; error: string }[];
+  /** First non-data failure; items not attempted because of it are in `pending`. */
+  stop?: Extract<PostOutcome, { kind: 'retryable' | 'config' }>;
+  pending: number[];
+}
+
+/**
+ * Deliver items; on 400 split the batch in halves until the bad events are isolated, so one
+ * malformed event never blocks (or dead-letters) the good ones around it.
+ */
+async function deliver(items: Item[]): Promise<DeliveryResult> {
+  const result: DeliveryResult = { delivered: [], invalid: [], pending: [] };
+  const stack: Item[][] = [items];
+  while (stack.length) {
+    const chunk = stack.pop() as Item[];
+    if (result.stop) {
+      result.pending.push(...chunk.map((i) => i.id));
+      continue;
+    }
+    const outcome = await postBatch({
+      batch_id: randomUUID(),
+      source: 'mga-writer',
+      events: chunk.map((i) => toMssqlDto(i.event)),
+    });
+    if (outcome.kind === 'ok') {
+      result.delivered.push(...chunk.map((i) => i.id));
+    } else if (outcome.kind === 'invalid') {
+      if (chunk.length === 1) {
+        result.invalid.push({ id: chunk[0].id, error: `rejected by storage API: ${outcome.error}` });
+      } else {
+        const mid = Math.ceil(chunk.length / 2);
+        stack.push(chunk.slice(mid), chunk.slice(0, mid)); // first half is processed first
+      }
+    } else {
+      result.stop = outcome;
+      result.pending.push(...chunk.map((i) => i.id));
+    }
+  }
+  return result;
+}
+
+function schemaError(raw: unknown): string {
+  const parsed = analyticsEventSchema.safeParse(raw);
+  if (parsed.success) return '';
+  return parsed.error.issues
+    .slice(0, 5)
+    .map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`)
+    .join('; ');
 }
 
 async function processOnce(): Promise<void> {
   if (Date.now() < backoffUntil) return;
 
-  const rows = claimQueueBatch(db, BATCH_SIZE);
+  const rows = await claimQueueBatch(db, BATCH_SIZE);
   if (rows.length === 0) return;
 
-  const events: AnalyticsEvent[] = [];
-  const ids: number[] = [];
-
+  // 1. Parse: rows that can never succeed go to the DLQ with the reason (never silently acked).
+  const items: Item[] = [];
+  const unparseable: { id: number; error: string }[] = [];
   for (const row of rows) {
-    ids.push(row.id);
+    let raw: Record<string, unknown>;
     try {
-      const raw = JSON.parse(row.payload) as Record<string, unknown>;
-      const { _ingest, ...rest } = raw;
-      void _ingest;
-      const parsed = analyticsEventSchema.safeParse(rest);
-      if (parsed.success) events.push(parsed.data);
-    } catch {
-      /* skip malformed */
+      raw = JSON.parse(row.payload) as Record<string, unknown>;
+    } catch (err) {
+      unparseable.push({ id: row.id, error: `invalid JSON in queue payload: ${String(err)}` });
+      continue;
     }
+    const { _ingest, ...rest } = raw;
+    void _ingest;
+    const parsed = analyticsEventSchema.safeParse(rest);
+    if (parsed.success) items.push({ id: row.id, event: parsed.data });
+    else unparseable.push({ id: row.id, error: `schema validation failed: ${schemaError(rest)}` });
+  }
+  if (unparseable.length) {
+    await deadLetterQueueRows(db, unparseable);
+    console.error(`[writer] DLQ: ${unparseable.length} row(s) failed parsing, e.g. ${unparseable[0].error}`);
+  }
+  if (items.length === 0) return;
+
+  // 2. Deliver (bisecting on 400).
+  const result = await deliver(items);
+  await ackQueueIds(db, result.delivered);
+  if (result.delivered.length) {
+    console.log(`[writer] flushed ${result.delivered.length} events`);
+  }
+  if (result.invalid.length) {
+    await deadLetterQueueRows(db, result.invalid);
+    console.error(
+      `[writer] DLQ: ${result.invalid.length} event(s) rejected by storage API, e.g. ${result.invalid[0].error}`
+    );
   }
 
-  if (events.length === 0) {
-    ackQueueIds(db, ids);
-    console.warn(`[writer] dropped ${ids.length} queue row(s): event schema parse failed`);
-    return;
-  }
-
-  const batch: MssqlBatchRequest = {
-    batch_id: randomUUID(),
-    source: 'mga-writer',
-    events: events.map(toMssqlDto),
-  };
-
-  const result = await postBatch(batch);
-  if (result.ok) {
-    ackQueueIds(db, ids);
-    console.log(`[writer] flushed ${events.length} events (batch ${batch.batch_id})`);
-    return;
-  }
-
-  failQueueIds(db, ids, result.error ?? 'unknown', MAX_ATTEMPTS);
-  if (result.retryable) {
-    applyBackoff(result.status);
-    console.warn(`[writer] retryable failure: ${result.error}; backoff until ${new Date(backoffUntil).toISOString()}`);
-  } else {
-    console.error(`[writer] DLQ: ${result.error}`);
+  // 3. Whatever was not attempted because of a transient/config failure goes back to the queue.
+  if (result.stop?.kind === 'retryable') {
+    const { retried, deadLettered } = await failQueueIds(db, result.pending, result.stop.error, MAX_ATTEMPTS);
+    applyBackoff(result.stop.status === 429 ? 5000 : 2000);
+    console.warn(
+      `[writer] retryable failure: ${result.stop.error}; ${retried} row(s) will retry` +
+        (deadLettered ? `, ${deadLettered} reached max attempts -> DLQ` : '') +
+        `; backoff until ${new Date(backoffUntil).toISOString()}`
+    );
+  } else if (result.stop?.kind === 'config') {
+    await releaseQueueIds(db, result.pending, result.stop.error);
+    applyBackoff(30_000);
+    console.error(
+      `[writer] storage API refused the request (${result.stop.error}). Check MGA_MSSQL_API_URL / ` +
+        `MGA_MSSQL_API_TOKEN. ${result.pending.length} row(s) kept in the queue; retry in ~30s.`
+    );
   }
 }
 
@@ -130,7 +205,7 @@ async function loop(): Promise<void> {
       await processOnce();
     } catch (err) {
       console.error('[writer] process error (will retry):', err);
-      applyBackoff(503);
+      applyBackoff(2000);
     }
     await sleep(POLL_MS);
   }

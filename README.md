@@ -209,6 +209,8 @@ npm run dev -w @mga/sdk
 | 有 `[collector]` 無 `[writer] flushed` | Writer / Mock :7090 未跑；或 Collect 其實 403 未入佇列 | `npm run diag:pipeline`；確認五個服務皆啟動 |
 | Collector DB 指向 `node_modules/data/` | 舊版 shared 路徑 bug | 更新程式、`npm run build -w @mga/shared`、重啟 dev |
 | 改了 SDK 行為沒變 | 瀏覽器快取 | 硬重新整理 |
+| `[writer] DLQ: ... failed parsing` / `rejected by storage API` | 事件資料本身有問題（壞 JSON、不符 schema、儲存 API 回 400） | `GET /v1/admin/dlq` 看 `error` 欄位的原因；修正後 `POST /v1/admin/dlq/replay` |
+| `[writer] storage API refused the request` | 儲存 API 回 401/403/404：token 或 URL 設錯 | 檢查 `MGA_MSSQL_API_URL` / `MGA_MSSQL_API_TOKEN`；資料仍在佇列，修正後自動續送 |
 
 若終端機沒有 `[collector] collect accepted` 或 `[writer] flushed`，代表事件未完整送出（常見：`file://` 開頁、Collect 403、Writer 未啟動）。
 
@@ -261,6 +263,10 @@ MGA_IP_MODE=anonymized
 `MGA_TRUST_PROXY` 決定信任哪些反向代理（預設 `loopback`，即同機的 Nginx）：只有直接連線來自這些位址時，Collector 才採用 `X-Forwarded-For`（取最右邊第一個非受信任位址）與 `CF-IPCountry` 等 Geo Header；直接連到 Collector 的客戶端送這些 Header 一律忽略，無法偽造 IP 繞過限流或偽造國家。可填逗號分隔的 `loopback`、`uniquelocal`、`linklocal`、IP 或 CIDR（例：`loopback,10.0.0.0/8`）；`none` 為全不信任；`all` 僅在 Collector 只能經由代理連到時使用。格式錯誤會拒絕啟動。若前面還有 Cloudflare 等 CDN，需把 CDN 的 IP 範圍一併加入，否則記錄到的會是 CDN 節點 IP。
 
 機器人過濾以 Collector **實際收到的 `User-Agent` Header** 判斷（payload 內的 `user_agent` 會被覆蓋）；空白 UA、爬蟲與 `curl`、`node`、`axios`、Postman 等 HTTP 工具都會被丟棄（仍回 204）。用 curl 手動測試寫入時請加 `-A "Mozilla/5.0"`。
+
+**SDK 送出可靠性**：SDK 以 `text/plain` 送出 JSON（CORS simple request，免 preflight），每次最多 20 筆。Collector 無回應或回 408/429/5xx 時，事件留在記憶體中以 5 秒起、最長 60 秒的指數退避重試（最多保留 100 筆，超過丟最舊的）；400/401/403 不重試。頁面關閉或切到背景時改用 `navigator.sendBeacon`（送到 `/v1/collect/beacon`）；若瀏覽器拒收，事件存入 `localStorage`（`_mga_unsent`），下次載入同站頁面時補送（24 小時內）。重送造成的重複由伺服器以 `event_id` 去重。使用者拒絕同意或 `opt_out` 時會清除暫存。
+
+**SQLite 鎖等待**：服務端的寫入交易在其他程序持有寫入鎖時，以非同步退避重試（最長 `MGA_DB_TX_WAIT_MS`，預設 10000 ms），不會阻塞 event loop；一般單句 SQL 的 `busy_timeout` 為 `MGA_DB_BUSY_MS`（預設 2000 ms）。
 
 限流計數器每分鐘清除過期項目，且各自最多保留 `MGA_RATE_LIMIT_MAX_KEYS`（預設 100000）筆，超過時淘汰最舊的時間窗；`GET /health` 的 `rate_limit_keys` 可觀察目前筆數。
 

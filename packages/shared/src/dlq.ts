@@ -1,4 +1,4 @@
-import { withTransaction, type MgaDatabase } from './db.js';
+import { withTransactionAsync, type MgaDatabase } from './db.js';
 
 export function getDlqCount(db: MgaDatabase): number {
   const row = db.prepare(`SELECT COUNT(*) AS c FROM event_dlq`).get() as { c: number };
@@ -12,7 +12,7 @@ export function listDlq(db: MgaDatabase, limit = 100): { id: number; payload: st
 }
 
 /** Re-enqueue DLQ rows for writer retry (admin). */
-export function replayDlq(db: MgaDatabase, ids?: number[]): number {
+export async function replayDlq(db: MgaDatabase, ids?: number[]): Promise<number> {
   const rows = ids?.length
     ? (db
         .prepare(`SELECT id, payload FROM event_dlq WHERE id IN (${ids.map(() => '?').join(',')})`)
@@ -27,7 +27,7 @@ export function replayDlq(db: MgaDatabase, ids?: number[]): number {
   const insert = db.prepare(`INSERT INTO event_queue (payload, status) VALUES (?, 'pending')`);
   const del = db.prepare(`DELETE FROM event_dlq WHERE id = ?`);
 
-  withTransaction(db, () => {
+  await withTransactionAsync(db, () => {
     for (const row of rows) {
       insert.run(row.payload);
       del.run(row.id);

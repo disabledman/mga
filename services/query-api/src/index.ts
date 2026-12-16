@@ -402,7 +402,7 @@ app.get('/v1/admin/dlq', async (request, reply) => {
 app.post('/v1/admin/dlq/replay', async (request, reply) => {
   if (!requireAdmin(request, reply)) return;
   const body = (request.body as { ids?: number[] }) ?? {};
-  const count = replayDlq(db, body.ids);
+  const count = await replayDlq(db, body.ids);
   return { replayed: count };
 });
 

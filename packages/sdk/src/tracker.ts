@@ -45,7 +45,15 @@ const COOKIE_VISITOR = '_mga_vid';
 const COOKIE_SESSION = '_mga_sid';
 /** GA-style inactivity timeout: the session cookie expires after 30 min without events. */
 const SESSION_TIMEOUT_SEC = 30 * 60;
+/** Events per request: keeps each body far below the 64 KB keepalive/sendBeacon budget. */
 const QUEUE_MAX = 20;
+/** Events kept for retry while the collector is unreachable (oldest dropped beyond this). */
+const RETRY_QUEUE_MAX = 100;
+const RETRY_BASE_MS = 5000;
+const RETRY_MAX_MS = 60_000;
+/** Events that could not be handed to the browser at unload; resent on the next page load. */
+const STORAGE_UNSENT = '_mga_unsent';
+const UNSENT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const FLUSH_MS = 5000;
 
 let config: MgaInitOptions | null = null;
@@ -58,6 +66,8 @@ let lastClickAt = 0;
 let initialized = false;
 let optedOut = false;
 let droppedOverflow = 0;
+let retryAttempt = 0;
+let retryAt = 0;
 let superProps: Record<string, unknown> = {};
 let identifiedUserId: string | null = null;
 let lastPageViewPath = '';
@@ -225,11 +235,8 @@ function enqueue(ev: QueuedEvent, holdUntilConsent = false): void {
 
   if (!canSend()) return;
 
-  if (queue.length >= QUEUE_MAX) {
-    droppedOverflow += 1;
-    void flush();
-  }
   queue.push(ev);
+  trimQueue();
   if (queue.length >= QUEUE_MAX) {
     void flush();
     return;
@@ -245,16 +252,119 @@ function flushPending(): void {
     queue.push(ev);
   }
   pendingBuffer = [];
+  restoreUnsent();
   void flush();
 }
 
-function buildPayload(): { site_id: string; write_key: string; events: QueuedEvent[] } | null {
-  if (!config || queue.length === 0 || !canSend()) return null;
-  return {
-    site_id: config.siteId,
-    write_key: config.writeKey,
-    events: queue.splice(0, queue.length),
-  };
+/** Bound memory while the collector is unreachable: drop the oldest events. */
+function trimQueue(): void {
+  if (queue.length > RETRY_QUEUE_MAX) {
+    droppedOverflow += queue.length - RETRY_QUEUE_MAX;
+    queue.splice(0, queue.length - RETRY_QUEUE_MAX);
+  }
+}
+
+function collectUrl(path: '/v1/collect' | '/v1/collect/beacon'): string {
+  return `${config?.apiHost ?? ''}${path}`;
+}
+
+function payloadBody(events: QueuedEvent[]): string {
+  return JSON.stringify({ site_id: config!.siteId, write_key: config!.writeKey, events });
+}
+
+type SendOutcome = 'ok' | 'retry' | 'drop';
+
+/**
+ * text/plain keeps this a CORS "simple" request: no preflight round trip, which also matters
+ * for keepalive requests during unload. The collector parses the JSON body either way.
+ */
+async function post(body: string): Promise<SendOutcome> {
+  try {
+    const res = await fetch(collectUrl('/v1/collect'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+      body,
+      keepalive: body.length < 60_000,
+      mode: 'cors',
+      credentials: 'omit',
+    });
+    if (res.ok) return 'ok';
+    if (res.status === 408 || res.status === 429 || res.status >= 500) return 'retry';
+    // 400/401/403/413: resending the same events cannot succeed.
+    console.warn('[mga] collect rejected:', res.status, await res.text().catch(() => ''));
+    return 'drop';
+  } catch {
+    // Network error / collector down. The request may still have arrived; resending is safe
+    // because the server de-duplicates by event_id.
+    return 'retry';
+  }
+}
+
+function scheduleRetry(): void {
+  if (flushTimer) clearTimeout(flushTimer);
+  flushTimer = setTimeout(() => void flush(), Math.max(0, retryAt - Date.now()));
+}
+
+function persistUnsent(events: QueuedEvent[]): void {
+  if (!events.length) return;
+  try {
+    const existing = JSON.parse(localStorage.getItem(STORAGE_UNSENT) || '[]') as QueuedEvent[];
+    const merged = existing.concat(events).slice(-RETRY_QUEUE_MAX);
+    localStorage.setItem(STORAGE_UNSENT, JSON.stringify(merged));
+  } catch {
+    /* storage unavailable (private mode, quota): events are lost */
+  }
+}
+
+function clearUnsent(): void {
+  try {
+    localStorage.removeItem(STORAGE_UNSENT);
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Re-queue events saved at a previous unload (same site, not older than 24h). */
+function restoreUnsent(): void {
+  if (!config || !canSend()) return;
+  let saved: QueuedEvent[] = [];
+  try {
+    saved = JSON.parse(localStorage.getItem(STORAGE_UNSENT) || '[]') as QueuedEvent[];
+    localStorage.removeItem(STORAGE_UNSENT);
+  } catch {
+    return;
+  }
+  const cutoff = Date.now() - UNSENT_MAX_AGE_MS;
+  const valid = saved.filter(
+    (e) => e && e.site_id === config!.siteId && Date.parse(e.timestamp) > cutoff
+  );
+  if (!valid.length) return;
+  queue.unshift(...valid);
+  trimQueue();
+  scheduleFlush(true);
+}
+
+/**
+ * Page is going away (pagehide / hidden): hand everything to the browser synchronously.
+ * sendBeacon survives unload; if it refuses (size/quota), try a keepalive fetch and also
+ * persist the events so the next page load resends them (duplicates are de-duplicated).
+ */
+function flushOnUnload(): void {
+  if (!config || !canSend()) return;
+  while (queue.length) {
+    const events = queue.splice(0, QUEUE_MAX);
+    const body = payloadBody(events);
+    const beaconed =
+      typeof navigator.sendBeacon === 'function' &&
+      navigator.sendBeacon(
+        collectUrl('/v1/collect/beacon'),
+        new Blob([body], { type: 'text/plain;charset=UTF-8' })
+      );
+    if (!beaconed) {
+      persistUnsent(events);
+      void post(body);
+    }
+  }
 }
 
 async function flush(): Promise<void> {
@@ -262,29 +372,29 @@ async function flush(): Promise<void> {
     clearTimeout(flushTimer);
     flushTimer = null;
   }
-  const payload = buildPayload();
-  if (!payload || !config) return;
-
-  const url = `${config.apiHost ?? ''}/v1/collect`;
-  const body = JSON.stringify(payload);
-
-  try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body,
-      keepalive: true,
-      mode: 'cors',
-      credentials: 'omit',
-    });
-    if (res.ok || res.status === 204) return;
-    console.warn('[mga] collect rejected:', res.status, await res.text().catch(() => ''));
-  } catch (err) {
-    console.warn('[mga] collect failed:', err);
+  if (!config || queue.length === 0 || !canSend()) return;
+  if (Date.now() < retryAt) {
+    scheduleRetry(); // collector was failing: wait for the backoff instead of hammering it
+    return;
   }
 
-  if (navigator.sendBeacon) {
-    navigator.sendBeacon(url, new Blob([body], { type: 'application/json' }));
+  while (queue.length) {
+    const events = queue.splice(0, QUEUE_MAX);
+    const outcome = await post(payloadBody(events));
+    if (outcome === 'ok') {
+      retryAttempt = 0;
+      retryAt = 0;
+      continue;
+    }
+    if (outcome === 'drop') continue;
+
+    // Retryable: put the events back in front and back off exponentially (5s .. 60s).
+    queue.unshift(...events);
+    trimQueue();
+    retryAttempt += 1;
+    retryAt = Date.now() + Math.min(RETRY_BASE_MS * 2 ** (retryAttempt - 1), RETRY_MAX_MS);
+    scheduleRetry();
+    return;
   }
 }
 
@@ -428,6 +538,7 @@ function processCommand(args: Command): void {
           document.addEventListener('click', onDocumentClick, true);
         }
         hookSpa();
+        restoreUnsent();
         if (config.autoTrack?.pageView !== false) {
           trackPage();
         }
@@ -443,6 +554,7 @@ function processCommand(args: Command): void {
         consent = 'denied';
         queue = [];
         pendingBuffer = [];
+        clearUnsent();
       } else consent = state as ConsentState;
       break;
     }
@@ -474,6 +586,7 @@ function processCommand(args: Command): void {
       optedOut = true;
       queue = [];
       pendingBuffer = [];
+      clearUnsent();
       break;
     }
     case 'flush': {
@@ -525,9 +638,10 @@ function bootstrap(): void {
   w.analytics = fn;
   w.MgaAnalytics = fn;
 
-  window.addEventListener('pagehide', () => void flush());
+  window.addEventListener('pagehide', flushOnUnload);
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') void flush();
+    // Mobile browsers may discard a hidden page without firing pagehide.
+    if (document.visibilityState === 'hidden') flushOnUnload();
   });
 }
 

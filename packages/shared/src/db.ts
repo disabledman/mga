@@ -42,7 +42,13 @@ export function resolveDbPath(): string {
 
 export type MgaDatabase = DatabaseSync;
 
-const DEFAULT_BUSY_MS = 10_000;
+/**
+ * busy_timeout for plain statements. node:sqlite is synchronous, so SQLite's busy handler
+ * blocks the whole event loop while it waits: keep it short. Transactions on hot paths use
+ * withTransactionAsync, which waits for the write lock without blocking.
+ */
+const DEFAULT_BUSY_MS = 2_000;
+const busyMsByDb = new WeakMap<MgaDatabase, number>();
 
 function isSqliteBusy(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
@@ -54,11 +60,15 @@ function isSqliteBusy(err: unknown): boolean {
   );
 }
 
-function syncSleep(ms: number): void {
-  const until = Date.now() + ms;
-  while (Date.now() < until) {
-    /* wait for lock holder */
-  }
+const sleepCell = new Int32Array(new SharedArrayBuffer(4));
+
+/** Blocking sleep without burning CPU (scripts only; services use withTransactionAsync). */
+function blockingSleep(ms: number): void {
+  Atomics.wait(sleepCell, 0, 0, ms);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 export function openDb(dbPath = resolveDbPath()): MgaDatabase {
@@ -67,34 +77,73 @@ export function openDb(dbPath = resolveDbPath()): MgaDatabase {
   db.exec('PRAGMA journal_mode = WAL');
   db.exec('PRAGMA synchronous = NORMAL');
   db.exec('PRAGMA foreign_keys = ON');
-  const busyMs = Number(process.env.MGA_DB_BUSY_MS ?? DEFAULT_BUSY_MS);
-  if (Number.isFinite(busyMs) && busyMs > 0) {
-    db.exec(`PRAGMA busy_timeout = ${Math.floor(busyMs)}`);
-  }
+  const raw = Number(process.env.MGA_DB_BUSY_MS ?? DEFAULT_BUSY_MS);
+  const busyMs = Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : DEFAULT_BUSY_MS;
+  db.exec(`PRAGMA busy_timeout = ${busyMs}`);
+  busyMsByDb.set(db, busyMs);
   return db;
 }
 
+function runInTransaction<T>(db: MgaDatabase, fn: () => T): T {
+  try {
+    const result = fn();
+    db.exec('COMMIT');
+    return result;
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      /* connection may already be rolled back */
+    }
+    throw err;
+  }
+}
+
+/**
+ * Run `fn` in a write transaction without blocking the event loop while another process holds
+ * the write lock: BEGIN IMMEDIATE is tried with busy_timeout = 0 and retried after an async
+ * backoff (up to MGA_DB_TX_WAIT_MS, default 10s).
+ *
+ * `fn` itself stays synchronous on purpose: nothing else on this connection can run between
+ * BEGIN and COMMIT, so concurrent requests never interleave statements into one transaction.
+ */
+export async function withTransactionAsync<T>(db: MgaDatabase, fn: () => T): Promise<T> {
+  const budgetMs = Number(process.env.MGA_DB_TX_WAIT_MS ?? 10_000);
+  const busyMs = busyMsByDb.get(db) ?? DEFAULT_BUSY_MS;
+  const started = Date.now();
+  for (let attempt = 0; ; attempt++) {
+    let began = false;
+    db.exec('PRAGMA busy_timeout = 0');
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      began = true;
+    } catch (err) {
+      if (!isSqliteBusy(err)) throw err;
+      if (Date.now() - started >= budgetMs) throw err;
+    } finally {
+      db.exec(`PRAGMA busy_timeout = ${busyMs}`);
+    }
+    if (began) return runInTransaction(db, fn);
+    await sleep(Math.min(5 * 2 ** attempt, 250) + Math.floor(Math.random() * 10));
+  }
+}
+
+/**
+ * Blocking variant for one-off scripts (rebuild, anonymize). Services must use
+ * withTransactionAsync so a busy database never stalls request handling.
+ */
 export function withTransaction(db: MgaDatabase, fn: () => void): void {
   const maxRetries = Number(process.env.MGA_DB_TX_RETRIES ?? 8);
   for (let attempt = 0; ; attempt++) {
     try {
       db.exec('BEGIN IMMEDIATE');
-      try {
-        fn();
-        db.exec('COMMIT');
-        return;
-      } catch (err) {
-        try {
-          db.exec('ROLLBACK');
-        } catch {
-          /* connection may already be rolled back */
-        }
-        throw err;
-      }
     } catch (err) {
       if (!isSqliteBusy(err) || attempt >= maxRetries) throw err;
-      syncSleep(25 * Math.pow(2, attempt) + Math.floor(Math.random() * 25));
+      blockingSleep(25 * Math.pow(2, attempt) + Math.floor(Math.random() * 25));
+      continue;
     }
+    runInTransaction(db, fn);
+    return;
   }
 }
 
@@ -251,9 +300,9 @@ export function getProcessingDepth(db: MgaDatabase): number {
   return row.c;
 }
 
-export function enqueueEvents(db: MgaDatabase, events: unknown[]): number {
+export async function enqueueEvents(db: MgaDatabase, events: unknown[]): Promise<number> {
   const insert = db.prepare(`INSERT INTO event_queue (payload, status) VALUES (?, 'pending')`);
-  withTransaction(db, () => {
+  await withTransactionAsync(db, () => {
     for (const item of events) {
       insert.run(JSON.stringify(item));
     }
@@ -261,31 +310,41 @@ export function enqueueEvents(db: MgaDatabase, events: unknown[]): number {
   return events.length;
 }
 
-export function claimQueueBatch(db: MgaDatabase, limit: number): { id: number; payload: string }[] {
-  const select = db.prepare(`
-    SELECT id, payload FROM event_queue
-    WHERE status = 'pending'
-    ORDER BY id ASC
-    LIMIT ?
+/**
+ * Atomically claim up to `limit` pending rows (single UPDATE ... RETURNING), so two writers
+ * can never claim the same row.
+ */
+export async function claimQueueBatch(
+  db: MgaDatabase,
+  limit: number
+): Promise<{ id: number; payload: string; attempts: number }[]> {
+  const claim = db.prepare(`
+    UPDATE event_queue SET status = 'processing'
+    WHERE id IN (SELECT id FROM event_queue WHERE status = 'pending' ORDER BY id ASC LIMIT ?)
+    RETURNING id, payload, attempts
   `);
-  const rows = select.all(limit) as { id: number; payload: string }[];
-  if (rows.length === 0) return [];
-
-  const mark = db.prepare(`UPDATE event_queue SET status = 'processing' WHERE id = ?`);
-  withTransaction(db, () => {
-    for (const row of rows) mark.run(row.id);
-  });
-  return rows;
+  const rows = await withTransactionAsync(
+    db,
+    () => claim.all(limit) as { id: number; payload: string; attempts: number }[]
+  );
+  return rows.sort((a, b) => a.id - b.id);
 }
 
-export function ackQueueIds(db: MgaDatabase, ids: number[]): void {
+export async function ackQueueIds(db: MgaDatabase, ids: number[]): Promise<void> {
+  if (ids.length === 0) return;
   const del = db.prepare(`DELETE FROM event_queue WHERE id = ?`);
-  withTransaction(db, () => {
+  await withTransactionAsync(db, () => {
     for (const id of ids) del.run(id);
   });
 }
 
-export function failQueueIds(db: MgaDatabase, ids: number[], error: string, maxAttempts: number): void {
+/** Retryable failure: attempts + 1; rows reaching maxAttempts move to the DLQ. */
+export async function failQueueIds(
+  db: MgaDatabase,
+  ids: number[],
+  error: string,
+  maxAttempts: number
+): Promise<{ retried: number; deadLettered: number }> {
   const bump = db.prepare(`
     UPDATE event_queue
     SET status = 'pending', attempts = attempts + 1, last_error = ?
@@ -296,19 +355,59 @@ export function failQueueIds(db: MgaDatabase, ids: number[], error: string, maxA
     SELECT payload, ? FROM event_queue WHERE id = ?
   `);
   const del = db.prepare(`DELETE FROM event_queue WHERE id = ?`);
-  const getRow = db.prepare('SELECT attempts, payload FROM event_queue WHERE id = ?');
+  const getRow = db.prepare('SELECT attempts FROM event_queue WHERE id = ?');
 
-  withTransaction(db, () => {
+  let retried = 0;
+  let deadLettered = 0;
+  await withTransactionAsync(db, () => {
     for (const id of ids) {
-      const row = getRow.get(id) as { attempts: number; payload: string } | undefined;
+      const row = getRow.get(id) as { attempts: number } | undefined;
       if (!row) continue;
       if (row.attempts + 1 >= maxAttempts) {
-        toDlq.run(error, id);
+        toDlq.run(`after ${row.attempts + 1} attempts: ${error}`, id);
         del.run(id);
+        deadLettered += 1;
       } else {
         bump.run(error, id);
+        retried += 1;
       }
     }
+  });
+  return { retried, deadLettered };
+}
+
+/** Permanent failure: move rows straight to the DLQ, each with its own error. */
+export async function deadLetterQueueRows(
+  db: MgaDatabase,
+  items: { id: number; error: string }[]
+): Promise<number> {
+  if (items.length === 0) return 0;
+  const toDlq = db.prepare(`
+    INSERT INTO event_dlq (payload, error)
+    SELECT payload, ? FROM event_queue WHERE id = ?
+  `);
+  const del = db.prepare(`DELETE FROM event_queue WHERE id = ?`);
+  let moved = 0;
+  await withTransactionAsync(db, () => {
+    for (const { id, error } of items) {
+      moved += Number(toDlq.run(error.slice(0, 2000), id).changes);
+      del.run(id);
+    }
+  });
+  return moved;
+}
+
+/**
+ * Put rows back to pending without counting an attempt (e.g. the storage API rejected our
+ * credentials: a config problem, not a data problem, so the data must not drain into the DLQ).
+ */
+export async function releaseQueueIds(db: MgaDatabase, ids: number[], error: string): Promise<void> {
+  if (ids.length === 0) return;
+  const release = db.prepare(
+    `UPDATE event_queue SET status = 'pending', last_error = ? WHERE id = ?`
+  );
+  await withTransactionAsync(db, () => {
+    for (const id of ids) release.run(error, id);
   });
 }
 

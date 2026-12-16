@@ -149,7 +149,17 @@ app.get('/demo.html', async (_request, reply) => {
 });
 
 async function handleCollect(request: FastifyRequest, reply: FastifyReply) {
-  const parsed = collectPayloadSchema.safeParse(request.body);
+  // The SDK sends text/plain (a CORS "simple" request: no preflight, and allowed for
+  // navigator.sendBeacon); application/json is still accepted.
+  let body: unknown = request.body;
+  if (typeof body === 'string') {
+    try {
+      body = JSON.parse(body);
+    } catch {
+      return reply.code(400).send({ error: 'invalid_json' });
+    }
+  }
+  const parsed = collectPayloadSchema.safeParse(body);
   if (!parsed.success) {
     return reply.code(400).send({ error: 'invalid_payload', details: parsed.error.flatten() });
   }
@@ -221,7 +231,7 @@ async function handleCollect(request: FastifyRequest, reply: FastifyReply) {
     _ingest: { received_at: new Date().toISOString() },
   }));
 
-  enqueueEvents(db, enriched);
+  await enqueueEvents(db, enriched);
   request.log.info(
     { site_id, count: accepted.length, queue_depth: getQueueDepth(db) },
     'collect accepted'

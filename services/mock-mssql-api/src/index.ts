@@ -12,7 +12,7 @@ import {
   resolveAggregateTrackId,
   safeEqual,
   utcStatHour,
-  withTransaction,
+  withTransactionAsync,
   type MssqlEventDto,
 } from '@mga/shared';
 
@@ -169,7 +169,7 @@ app.post('/internal/analytics/events/batch', async (request, reply) => {
   let accepted = 0;
   let duplicates = 0;
 
-  withTransaction(db, () => {
+  await withTransactionAsync(db, () => {
     for (const ev of parsed.data.events) {
       const info = insertEvent.run(mapRow(ev));
       if (info.changes > 0) {

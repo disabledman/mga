@@ -47,10 +47,12 @@ Authorization: Bearer <MGA_MSSQL_API_TOKEN>
 | HTTP | Writer 行為 |
 |------|-------------|
 | 200/204 | ack 佇列 |
-| 400 | 進 DLQ（不重試） |
+| 400 / 422 | 批次含壞資料：**對半拆批重送**，直到找出被拒的單筆事件，只有該筆進 DLQ（附 API 回應），其餘照常寫入 |
 | 409 | 視為成功（冪等） |
-| 429/503/5xx | 指數退避重試 |
-| 其他 4xx | DLQ |
+| 408 / 429 / 5xx / 網路錯誤 | 退避後重試，`attempts + 1`；達 `MGA_WRITER_MAX_ATTEMPTS`（預設 5）才進 DLQ |
+| 其他 4xx（401/403/404…） | 視為**設定錯誤**（token / URL）：資料留在佇列、不計 attempts、不進 DLQ，約 30 秒後再試並記錄錯誤 |
+
+佇列中無法解析的資料（非 JSON、不符事件 schema）不會被丟棄，直接進 DLQ 並記錄原因（例如 `schema validation failed: event_id: Required`），可用 `GET /v1/admin/dlq` 查看、修正後 `POST /v1/admin/dlq/replay`。
 
 ### 選用欄位（Collector 伺服器端 enrich）
 
