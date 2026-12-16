@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_TIMEZONE, normalizeTimeZone } from './time.js';
+import { DEMO_READ_KEY, hashApiKey } from './apikeys.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -143,6 +144,15 @@ export function initSchema(db: MgaDatabase): void {
       timezone TEXT NOT NULL DEFAULT 'UTC'
     );
 
+    CREATE TABLE IF NOT EXISTS analytics_api_keys (
+      key_hash TEXT PRIMARY KEY,
+      key_prefix TEXT NOT NULL,
+      tenant_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
     CREATE TABLE IF NOT EXISTS event_raw (
       event_id TEXT PRIMARY KEY,
       tenant_id TEXT NOT NULL,
@@ -215,6 +225,14 @@ export function initSchema(db: MgaDatabase): void {
       JSON.stringify(['localhost', '127.0.0.1', '*.localhost', '192.168.*', '10.*']),
       DEFAULT_TIMEZONE
     );
+  }
+
+  const keyCount = db.prepare('SELECT COUNT(*) AS c FROM analytics_api_keys').get() as { c: number };
+  if (keyCount.c === 0) {
+    db.prepare(`
+      INSERT INTO analytics_api_keys (key_hash, key_prefix, tenant_id, name, is_active)
+      VALUES (?, ?, ?, ?, 1)
+    `).run(hashApiKey(DEMO_READ_KEY), DEMO_READ_KEY.slice(0, 8), 't_demo', 'Demo read key');
   }
 }
 

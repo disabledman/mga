@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import Fastify from 'fastify';
 import {
   countsAsClick,
@@ -189,25 +190,44 @@ app.post('/internal/analytics/events/dedupe-check', async (request) => {
   return { existing: rows.map((r) => r.event_id) };
 });
 
-app.get('/internal/analytics/visitors/:visitorId/export', async (request) => {
+/** Privacy endpoints are always scoped to one tenant: ?tenant_id= is required. */
+function privacyScope(request: { params: unknown; query: unknown }):
+  | { visitorId: string; tenantId: string }
+  | null {
   const { visitorId } = request.params as { visitorId: string };
+  const { tenant_id: tenantId } = (request.query ?? {}) as { tenant_id?: string };
+  if (!tenantId || !visitorId) return null;
+  return { visitorId, tenantId };
+}
+
+app.get('/internal/analytics/visitors/:visitorId/export', async (request, reply) => {
+  const scope = privacyScope(request);
+  if (!scope) return reply.code(400).send({ error: 'tenant_id_required' });
   const rows = db
     .prepare(
       `SELECT event_id, tenant_id, site_id, event_name, event_time_utc, session_id, visitor_id,
               page_path, track_id, properties_json, consent_granted, ingested_at_utc
-       FROM event_raw WHERE visitor_id = ? ORDER BY event_time_utc ASC`
+       FROM event_raw WHERE tenant_id = ? AND visitor_id = ? ORDER BY event_time_utc ASC`
     )
-    .all(visitorId);
-  return { visitor_id: visitorId, events: rows };
+    .all(scope.tenantId, scope.visitorId);
+  return { visitor_id: scope.visitorId, tenant_id: scope.tenantId, events: rows };
 });
 
-app.delete('/internal/analytics/visitors/:visitorId', async (request) => {
-  const { visitorId } = request.params as { visitorId: string };
-  const anon = 'deleted-' + visitorId.slice(0, 8);
+app.delete('/internal/analytics/visitors/:visitorId', async (request, reply) => {
+  const scope = privacyScope(request);
+  if (!scope) return reply.code(400).send({ error: 'tenant_id_required' });
+  // Random replacement id: no prefix of the original id is kept, and two deleted visitors
+  // never merge into one. Identifying columns are cleared; aggregate counts are unaffected.
+  const anon = 'deleted-' + randomUUID().replace(/-/g, '');
   const result = db
-    .prepare(`UPDATE event_raw SET visitor_id = ?, properties_json = NULL WHERE visitor_id = ?`)
-    .run(anon, visitorId);
-  return { anonymized: result.changes };
+    .prepare(
+      `UPDATE event_raw
+       SET visitor_id = ?, properties_json = NULL, client_ip = NULL,
+           page_url = NULL, referrer = NULL, user_agent = NULL
+       WHERE tenant_id = ? AND visitor_id = ?`
+    )
+    .run(anon, scope.tenantId, scope.visitorId);
+  return { anonymized: Number(result.changes) };
 });
 
 app.post('/internal/analytics/aggregate/run', async () => {

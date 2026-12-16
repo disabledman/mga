@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.MGA_DASHBOARD_PORT ?? 7808);
 const QUERY_API = process.env.MGA_QUERY_URL ?? 'http://localhost:7100';
+// Report API key stays on the server; the browser only talks to this proxy.
+const API_KEY = process.env.MGA_DASHBOARD_API_KEY ?? 'rk_demo_change_in_production';
 
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
 
@@ -16,7 +18,7 @@ const server = createServer(async (req, res) => {
     const target = QUERY_API + url.pathname.replace('/api', '/v1/reports') + url.search;
     try {
       const apiRes = await fetch(target, {
-        headers: { 'x-tenant-id': 't_demo' },
+        headers: { Authorization: `Bearer ${API_KEY}` },
       });
       const body = await apiRes.text();
       res.writeHead(apiRes.status, { 'Content-Type': 'application/json' });

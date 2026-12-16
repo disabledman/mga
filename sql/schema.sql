@@ -75,3 +75,14 @@ CREATE TABLE analytics.Sites (
     TimeZone     NVARCHAR(64)   NOT NULL DEFAULT 'Asia/Taipei'
 );
 GO
+
+-- Report API keys: one tenant per key; only the SHA-256 hex of the key is stored.
+CREATE TABLE analytics.ApiKeys (
+    KeyHash      CHAR(64)       NOT NULL PRIMARY KEY,
+    KeyPrefix    NVARCHAR(16)   NOT NULL,
+    TenantId     NVARCHAR(32)   NOT NULL,
+    Name         NVARCHAR(128)  NOT NULL,
+    IsActive     BIT            NOT NULL DEFAULT 1,
+    CreatedAtUtc DATETIME2(3)   NOT NULL DEFAULT SYSUTCDATETIME()
+);
+GO

@@ -239,8 +239,12 @@ MGA_MSSQL_API_TOKEN=<正式 token>
 MGA_QUERY_PORT=7100
 MGA_QUERY_URL=http://127.0.0.1:7100
 MGA_DASHBOARD_PORT=7808
+MGA_DASHBOARD_API_KEY=<報表 API key，見下方「報表 API 金鑰」>
 MGA_ADMIN_TOKEN=<admin token>
+MGA_IP_MODE=anonymized
 ```
+
+`MGA_IP_MODE` 決定 `client_ip` 怎麼儲存：`anonymized`（預設，IPv4 保留前 3 段、IPv6 保留前 48 bits，同 GA 作法）、`none`（不儲存）、`full`（完整 IP，需自行確認個資合規）。限流仍以記憶體中的來源 IP 計算，不受此設定影響。
 
 對接公司真實 MSSQL API 時，將 `MGA_MSSQL_API_URL` 改為正式 URL，可不跑 mock-mssql-api。
 
@@ -340,7 +344,23 @@ VALUES (
 ```
 
 前端 `init` 的 `siteId` / `writeKey` / `tenantId` 須與上列一致（入庫 `tenant_id` 仍以 DB 為準）。  
-查報表時 Query API 需帶 `x-tenant-id: t_prod`、`?site_id=s_prod`（預設為 `t_demo` / `s_demo`）。
+查報表時 Query API 需帶該 tenant 的報表 API key（`Authorization: Bearer rk_...`）與 `?site_id=s_prod`，見下方「報表 API 金鑰」。
+
+#### 報表 API 金鑰（`analytics_api_keys`）
+
+`/v1/reports/*` 與 `/v1/privacy/*` 一律需要報表 API key：tenant 由 key 決定（`x-tenant-id` 不再採用），`site_id` 必須屬於該 tenant，否則回 `404 site_not_found`。DB 只存 key 的 SHA-256 雜湊，明碼只在建立時顯示一次。
+
+```bash
+# 建立 key（印出一次，請存入密碼管理或 .env）
+npm run apikey:create -- t_prod "Pmatch dashboard"
+```
+
+```sql
+-- 停用 key（以 key 前 8 碼辨識）
+UPDATE analytics_api_keys SET is_active = 0 WHERE key_prefix = 'rk_AbCdE';
+```
+
+新 DB 會自動建立 Demo key `rk_demo_change_in_production`（tenant `t_demo`），Dashboard 預設使用它；正式環境請建立新 key、設定 `MGA_DASHBOARD_API_KEY`，並停用 Demo key。Dashboard 在伺服器端帶 key 代理請求，key 不會送到瀏覽器。
 
 #### 更新既有站（UPDATE）
 
@@ -476,8 +496,12 @@ npm run db:init
 # DLQ 重放（需 x-admin-token）
 curl -X POST http://localhost:7100/v1/admin/dlq/replay -H "x-admin-token: admin-dev-token"
 
-# GDPR 刪除 visitor
-curl -X DELETE http://localhost:7100/v1/privacy/visitors/<visitor_id> -H "x-tenant-id: t_demo"
+# GDPR 匯出 / 刪除 visitor（僅限該 key 所屬 tenant 的資料）
+curl http://localhost:7100/v1/privacy/visitors/<visitor_id>/export -H "Authorization: Bearer rk_demo_change_in_production"
+curl -X DELETE http://localhost:7100/v1/privacy/visitors/<visitor_id> -H "Authorization: Bearer rk_demo_change_in_production"
+
+# 將舊版已存的完整 IP 匿名化（event_raw、佇列、DLQ；需先停服務）
+npm run db:anonymize-ips
 ```
 
 契約文件：[docs/api-contract.md](docs/api-contract.md)
@@ -494,7 +518,7 @@ curl -X DELETE http://localhost:7100/v1/privacy/visitors/<visitor_id> -H "x-tena
 }
 ```
 
-**Query**（Header `x-tenant-id: t_demo`）
+**Query**（Header `Authorization: Bearer <報表 API key>`；`site_id` 必填且須屬於該 key 的 tenant）
 
 - `GET /v1/reports/overview?site_id=s_demo`
 - `GET /v1/reports/visitors?site_id=s_demo` — 不重複訪客、新/回訪客、滾動 7 天留存率（可選 `date=YYYY-MM-DD`）

@@ -12,12 +12,14 @@ import {
   getQueueDepth,
   hostMatchesAllowed,
   initSchema,
+  ipForStorage,
   isBotUserAgent,
   openDb,
   parseAllowedHosts,
   resolveCountryCode,
   normalizeTimeZone,
   resolveDbPath,
+  resolveIpStorageMode,
   type SiteConfig,
 } from '@mga/shared';
 
@@ -61,8 +63,10 @@ function loadSite(siteId: string): SiteConfig | null {
   };
 }
 
+const IP_MODE = resolveIpStorageMode();
 const demoSite = loadSite('s_demo');
 console.log(`Collector DB: ${DB_PATH}`);
+console.log(`Collector client_ip storage: ${IP_MODE}`);
 console.log(`Collector s_demo allowed_hosts: ${JSON.stringify(demoSite?.allowed_hosts ?? [])}`);
 
 const ipRateMap = new Map<string, { count: number; resetAt: number }>();
@@ -171,6 +175,8 @@ app.post('/v1/collect', async (request, reply) => {
   }
 
   const countryCode = resolveCountryCode(request.headers);
+  // The raw IP is only used in memory (above); what gets queued/stored follows MGA_IP_MODE.
+  const storedIp = ipForStorage(rawIp, IP_MODE);
 
   const accepted = events.filter((e) => {
     if (isBotUserAgent(e.user_agent)) return false;
@@ -188,7 +194,7 @@ app.post('/v1/collect', async (request, reply) => {
     tenant_id: site.tenant_id,
     site_id: site.site_id,
     country: countryCode ?? e.country,
-    client_ip: rawIp,
+    client_ip: storedIp,
     _ingest: { received_at: new Date().toISOString() },
   }));
 

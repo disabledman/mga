@@ -57,7 +57,7 @@ Authorization: Bearer <MGA_MSSQL_API_TOKEN>
 | 欄位 | 說明 |
 |------|------|
 | `country_code` | ISO 3166-1 alpha-2，由 Collector 從反向代理 Header 解析 |
-| `client_ip` | 來訪者完整 IP（IPv4/IPv6） |
+| `client_ip` | 來訪者 IP，依 Collector 的 `MGA_IP_MODE`：預設為**匿名化** IP（IPv4 `/24`，如 `203.74.1.0`；IPv6 `/48`，如 `2001:db8:abcd::`）；`none` 時不送；`full` 時為完整 IP。客戶端 payload 自帶的 `client_ip` 一律被覆蓋 |
 
 Collector 支援的 Geo Header（優先順序）：`CF-IPCountry` → `X-Country-Code` → `X-Geo-Country`。無效值（如 `XX`、`T1`）會略過。
 
@@ -66,15 +66,17 @@ Collector 支援的 Geo Header（優先順序）：`CF-IPCountry` → `X-Country
 **Request:** `{ "event_ids": ["uuid", ...] }`  
 **Response:** `{ "existing": ["uuid", ...] }`
 
-## DELETE /internal/analytics/visitors/{visitorId}
+## DELETE /internal/analytics/visitors/{visitorId}?tenant_id={tenantId}
 
-GDPR：匿名化或刪除該 visitor 所有 `EventRaw`。
+GDPR：匿名化該 tenant 內此 visitor 的所有 `EventRaw`。**`tenant_id` 必填**（缺少回 400），只能影響該 tenant 的資料。
+
+Mock 實作：`visitor_id` 換成隨機的 `deleted-<32 hex>`（不保留原 id 任何片段），並清空 `properties_json`、`client_ip`、`page_url`、`referrer`、`user_agent`；彙總表計數不變。
 
 **Response:** `{ "anonymized": 42 }`
 
-## GET /internal/analytics/visitors/{visitorId}/export
+## GET /internal/analytics/visitors/{visitorId}/export?tenant_id={tenantId}
 
-匯出該 visitor 事件（JSON array）。
+匯出該 tenant 內此 visitor 的事件。**`tenant_id` 必填**。
 
 ## POST /internal/analytics/aggregate/run（可選）
 

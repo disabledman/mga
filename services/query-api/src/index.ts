@@ -13,10 +13,13 @@ import {
   openDb,
   purgeExpiredEvents,
   replayDlq,
+  resolveTenantByApiKey,
 } from '@mga/shared';
+import type { FastifyReply, FastifyRequest } from 'fastify';
 
 const PORT = Number(process.env.MGA_QUERY_PORT ?? 7100);
-const MSSQL_API_URL = process.env.MGA_MSSQL_API_URL ?? 'http://localhost:7090';
+// MGA_MSSQL_API_URL may be the full batch endpoint (as the Writer uses it); privacy calls need its origin.
+const MSSQL_API_ORIGIN = new URL(process.env.MGA_MSSQL_API_URL ?? 'http://localhost:7090').origin;
 const MSSQL_API_TOKEN = process.env.MGA_MSSQL_API_TOKEN ?? 'dev-token-change-me';
 const ADMIN_TOKEN = process.env.MGA_ADMIN_TOKEN ?? 'admin-dev-token';
 
@@ -26,8 +29,58 @@ initSchema(db);
 const app = Fastify({ logger: true });
 await app.register(cors, { origin: true });
 
-function requireTenant(request: { headers: Record<string, unknown> }): string {
-  return (request.headers['x-tenant-id'] as string) || 't_demo';
+declare module 'fastify' {
+  interface FastifyRequest {
+    /** Tenant resolved from the report API key (never from client headers). */
+    tenantId: string;
+  }
+}
+app.decorateRequest('tenantId', '');
+
+function bearerToken(request: FastifyRequest): string | undefined {
+  const auth = request.headers.authorization;
+  if (typeof auth === 'string' && /^Bearer\s+/i.test(auth)) return auth.replace(/^Bearer\s+/i, '').trim();
+  const key = request.headers['x-api-key'];
+  return typeof key === 'string' ? key.trim() : undefined;
+}
+
+const siteOfTenantStmt = db.prepare(
+  `SELECT 1 AS ok FROM analytics_sites WHERE site_id = ? AND tenant_id = ?`
+);
+
+/**
+ * /v1/reports/* and /v1/privacy/* require a report API key (Authorization: Bearer rk_... or
+ * x-api-key). The key decides the tenant; x-tenant-id is ignored. Report routes must also name
+ * a site_id that belongs to that tenant.
+ */
+app.addHook('preHandler', async (request: FastifyRequest, reply: FastifyReply) => {
+  const path = request.url.split('?')[0];
+  const isReport = path.startsWith('/v1/reports/');
+  if (!isReport && !path.startsWith('/v1/privacy/')) return;
+
+  const tenantId = resolveTenantByApiKey(db, bearerToken(request));
+  if (!tenantId) {
+    return reply.code(401).send({ error: 'unauthorized', hint: 'Authorization: Bearer <report API key>' });
+  }
+  request.tenantId = tenantId;
+
+  if (isReport) {
+    const { site_id } = (request.query ?? {}) as { site_id?: string };
+    if (!site_id) return reply.code(400).send({ error: 'site_id_required' });
+    // Same 404 for "no such site" and "another tenant's site" so site ids can't be probed.
+    if (!siteOfTenantStmt.get(site_id, tenantId)) {
+      return reply.code(404).send({ error: 'site_not_found' });
+    }
+  }
+});
+
+function requireTenant(request: FastifyRequest): string {
+  return request.tenantId;
+}
+
+/** visitor_id format accepted by the collector (8–64 chars); rejects path tricks early. */
+function parseVisitorId(raw: string): string | null {
+  return /^[A-Za-z0-9_-]{8,64}$/.test(raw) ? raw : null;
 }
 
 function requireAdmin(request: { headers: Record<string, unknown> }, reply: { code: (n: number) => { send: (b: unknown) => unknown } }): boolean {
@@ -70,7 +123,7 @@ app.get('/health', async () => ({
 
 app.get('/v1/reports/overview', async (request) => {
   const tenantId = requireTenant(request);
-  const { site_id = 's_demo' } = request.query as { site_id?: string };
+  const { site_id } = request.query as { site_id: string /* validated by preHandler */ };
   const timeZone = getSiteTimeZone(db, site_id);
   const today = siteToday(timeZone);
 
@@ -113,7 +166,7 @@ app.get('/v1/reports/overview', async (request) => {
 
 app.get('/v1/reports/pages', async (request) => {
   const tenantId = requireTenant(request);
-  const { site_id = 's_demo', days } = request.query as { site_id?: string; days?: string };
+  const { site_id, days } = request.query as { site_id: string /* validated by preHandler */; days?: string };
   const timeZone = getSiteTimeZone(db, site_id);
   const since = windowStart(timeZone, days);
 
@@ -133,7 +186,7 @@ app.get('/v1/reports/pages', async (request) => {
 
 app.get('/v1/reports/clicks', async (request) => {
   const tenantId = requireTenant(request);
-  const { site_id = 's_demo', days } = request.query as { site_id?: string; days?: string };
+  const { site_id, days } = request.query as { site_id: string /* validated by preHandler */; days?: string };
   const timeZone = getSiteTimeZone(db, site_id);
   const since = windowStart(timeZone, days);
 
@@ -153,7 +206,7 @@ app.get('/v1/reports/clicks', async (request) => {
 
 app.get('/v1/reports/hourly', async (request) => {
   const tenantId = requireTenant(request);
-  const { site_id = 's_demo' } = request.query as { site_id?: string };
+  const { site_id } = request.query as { site_id: string /* validated by preHandler */ };
 
   const rows = db
     .prepare(
@@ -170,8 +223,8 @@ app.get('/v1/reports/hourly', async (request) => {
 
 app.get('/v1/reports/visitors', async (request, reply) => {
   const tenantId = requireTenant(request);
-  const { site_id = 's_demo', date: dateParam } = request.query as {
-    site_id?: string;
+  const { site_id, date: dateParam } = request.query as {
+    site_id: string /* validated by preHandler */;
     date?: string;
   };
 
@@ -280,31 +333,39 @@ app.get('/v1/reports/visitors', async (request, reply) => {
 
 app.get('/v1/privacy/visitors/:visitorId/export', async (request, reply) => {
   const tenantId = requireTenant(request);
-  const { visitorId } = request.params as { visitorId: string };
+  const visitorId = parseVisitorId((request.params as { visitorId: string }).visitorId);
+  if (!visitorId) return reply.code(400).send({ error: 'invalid_visitor_id' });
 
-  const res = await fetch(`${MSSQL_API_URL}/internal/analytics/visitors/${visitorId}/export`, {
-    headers: { Authorization: `Bearer ${MSSQL_API_TOKEN}` },
-  });
+  const url =
+    `${MSSQL_API_ORIGIN}/internal/analytics/visitors/${encodeURIComponent(visitorId)}/export` +
+    `?tenant_id=${encodeURIComponent(tenantId)}`;
+  const res = await fetch(url, { headers: { Authorization: `Bearer ${MSSQL_API_TOKEN}` } });
   if (!res.ok) {
     return reply.code(res.status).send({ error: 'export_failed' });
   }
   const data = (await res.json()) as { events: { tenant_id: string }[] };
+  // Defense in depth: the storage API already filters by tenant.
   const filtered = data.events.filter((e) => e.tenant_id === tenantId);
   return { visitor_id: visitorId, tenant_id: tenantId, events: filtered };
 });
 
 app.delete('/v1/privacy/visitors/:visitorId', async (request, reply) => {
-  requireTenant(request);
-  const { visitorId } = request.params as { visitorId: string };
+  const tenantId = requireTenant(request);
+  const visitorId = parseVisitorId((request.params as { visitorId: string }).visitorId);
+  if (!visitorId) return reply.code(400).send({ error: 'invalid_visitor_id' });
 
-  const res = await fetch(`${MSSQL_API_URL}/internal/analytics/visitors/${visitorId}`, {
+  const url =
+    `${MSSQL_API_ORIGIN}/internal/analytics/visitors/${encodeURIComponent(visitorId)}` +
+    `?tenant_id=${encodeURIComponent(tenantId)}`;
+  const res = await fetch(url, {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${MSSQL_API_TOKEN}` },
   });
   if (!res.ok) {
     return reply.code(res.status).send({ error: 'delete_failed' });
   }
-  return res.json();
+  const body = (await res.json()) as { anonymized: number };
+  return { visitor_id: visitorId, tenant_id: tenantId, anonymized: body.anonymized };
 });
 
 app.post('/v1/admin/purge', async (request, reply) => {
