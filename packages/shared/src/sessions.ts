@@ -15,10 +15,12 @@ import { localDate } from './time.js';
 export const SESSION_UPSERT_SQL = `
   INSERT INTO sessions (
     tenant_id, site_id, session_id, visitor_id, stat_date, start_utc, end_utc,
-    page_views, interactions, engagement_ms, landing_path, source, medium, campaign, channel
+    page_views, interactions, engagement_ms, landing_path, exit_path, last_pv_utc,
+    source, medium, campaign, channel
   ) VALUES (
     @tenant_id, @site_id, @session_id, @visitor_id, @stat_date, @t, @t,
-    @pv, @interactions, @engagement_ms, @landing_path, @source, @medium, @campaign, @channel
+    @pv, @interactions, @engagement_ms, @landing_path, @exit_path, @last_pv_utc,
+    @source, @medium, @campaign, @channel
   )
   ON CONFLICT(tenant_id, site_id, session_id) DO UPDATE SET
     stat_date     = CASE WHEN excluded.start_utc < start_utc THEN excluded.stat_date ELSE stat_date END,
@@ -27,6 +29,9 @@ export const SESSION_UPSERT_SQL = `
     medium        = CASE WHEN excluded.start_utc < start_utc THEN excluded.medium ELSE medium END,
     campaign      = CASE WHEN excluded.start_utc < start_utc THEN excluded.campaign ELSE campaign END,
     channel       = CASE WHEN excluded.start_utc < start_utc THEN excluded.channel ELSE channel END,
+    -- Exit page = page of the session's latest page_view (last_pv_utc is '' for other events).
+    exit_path     = CASE WHEN excluded.last_pv_utc > last_pv_utc THEN excluded.exit_path ELSE exit_path END,
+    last_pv_utc   = MAX(last_pv_utc, excluded.last_pv_utc),
     visitor_id    = CASE WHEN visitor_id = 'anonymous' THEN excluded.visitor_id ELSE visitor_id END,
     start_utc     = MIN(start_utc, excluded.start_utc),
     end_utc       = MAX(end_utc, excluded.end_utc),
@@ -51,7 +56,7 @@ export interface SessionEventInput {
   properties_json?: string | null;
 }
 
-function engagementMs(eventName: string, propertiesJson: string | null | undefined): number {
+export function engagementMs(eventName: string, propertiesJson: string | null | undefined): number {
   if (eventName !== 'user_engagement' || !propertiesJson) return 0;
   try {
     const v = Number((JSON.parse(propertiesJson) as { engagement_time_msec?: unknown }).engagement_time_msec);
@@ -65,6 +70,7 @@ function engagementMs(eventName: string, propertiesJson: string | null | undefin
 export function sessionUpsertParams(ev: SessionEventInput, timeZone: string): Record<string, string | number> {
   const traffic = classifyTraffic(ev.page_url, ev.referrer);
   const isPv = ev.event_name === 'page_view' && !isLegacyLinkPageView(ev.event_name, ev.properties_json);
+  const path = (ev.page_path ?? '').slice(0, 2048);
   return {
     tenant_id: ev.tenant_id,
     site_id: ev.site_id,
@@ -75,13 +81,63 @@ export function sessionUpsertParams(ev: SessionEventInput, timeZone: string): Re
     pv: isPv ? 1 : 0,
     interactions: countsAsClick(ev.event_name) ? 1 : 0,
     engagement_ms: engagementMs(ev.event_name, ev.properties_json),
-    landing_path: (ev.page_path ?? '').slice(0, 2048),
+    landing_path: path,
+    exit_path: isPv ? path : '',
+    last_pv_utc: isPv ? ev.event_time_utc : '',
     source: traffic.source,
     medium: traffic.medium,
     campaign: traffic.campaign,
     channel: traffic.channel,
   };
 }
+
+/**
+ * Per-page daily counters contributed by one event (daily_page_views): a view, engagement time
+ * (user_engagement, credited to its page), or a scroll threshold reached (scroll event).
+ * Returns null when the event adds nothing.
+ */
+export function pageDailyContribution(ev: SessionEventInput): {
+  views: number;
+  engagement_ms: number;
+  scroll_25: number;
+  scroll_50: number;
+  scroll_75: number;
+  scroll_90: number;
+} | null {
+  if (!ev.page_path) return null;
+  const c = { views: 0, engagement_ms: 0, scroll_25: 0, scroll_50: 0, scroll_75: 0, scroll_90: 0 };
+  if (ev.event_name === 'page_view') {
+    if (isLegacyLinkPageView(ev.event_name, ev.properties_json)) return null;
+    c.views = 1;
+  } else if (ev.event_name === 'user_engagement') {
+    c.engagement_ms = engagementMs(ev.event_name, ev.properties_json);
+  } else if (ev.event_name === 'scroll' && ev.properties_json) {
+    try {
+      const pct = Number((JSON.parse(ev.properties_json) as { percent_scrolled?: unknown }).percent_scrolled);
+      if (pct === 25 || pct === 50 || pct === 75 || pct === 90) c[`scroll_${pct}` as const] = 1;
+    } catch {
+      /* malformed */
+    }
+  }
+  return Object.values(c).some((v) => v > 0) ? c : null;
+}
+
+export const PAGE_DAILY_UPSERT_SQL = `
+  INSERT INTO daily_page_views (
+    stat_date, tenant_id, site_id, page_path,
+    view_count, engagement_ms, scroll_25, scroll_50, scroll_75, scroll_90
+  ) VALUES (
+    @stat_date, @tenant_id, @site_id, @page_path,
+    @views, @engagement_ms, @scroll_25, @scroll_50, @scroll_75, @scroll_90
+  )
+  ON CONFLICT(stat_date, tenant_id, site_id, page_path) DO UPDATE SET
+    view_count    = view_count + excluded.view_count,
+    engagement_ms = engagement_ms + excluded.engagement_ms,
+    scroll_25     = scroll_25 + excluded.scroll_25,
+    scroll_50     = scroll_50 + excluded.scroll_50,
+    scroll_75     = scroll_75 + excluded.scroll_75,
+    scroll_90     = scroll_90 + excluded.scroll_90
+`;
 
 export function prepareSessionUpsert(db: MgaDatabase) {
   return db.prepare(SESSION_UPSERT_SQL);

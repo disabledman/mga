@@ -190,6 +190,16 @@ function migrateSiteColumns(db: MgaDatabase): void {
   }
 }
 
+/** Add columns introduced after a table was first created (older databases). */
+function addMissingColumns(db: MgaDatabase, table: string, columns: Record<string, string>): void {
+  const existing = new Set(
+    (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name)
+  );
+  for (const [name, def] of Object.entries(columns)) {
+    if (!existing.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${def}`);
+  }
+}
+
 /**
  * Create / migrate the schema and seed demo rows. Runs in one write transaction, so services
  * starting at the same time on a fresh database initialize one after another instead of racing
@@ -270,6 +280,11 @@ function initSchemaUnlocked(db: MgaDatabase): void {
       site_id TEXT NOT NULL,
       page_path TEXT NOT NULL,
       view_count INTEGER NOT NULL DEFAULT 0,
+      engagement_ms INTEGER NOT NULL DEFAULT 0,
+      scroll_25 INTEGER NOT NULL DEFAULT 0,
+      scroll_50 INTEGER NOT NULL DEFAULT 0,
+      scroll_75 INTEGER NOT NULL DEFAULT 0,
+      scroll_90 INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (stat_date, tenant_id, site_id, page_path)
     );
 
@@ -316,6 +331,8 @@ function initSchemaUnlocked(db: MgaDatabase): void {
       interactions INTEGER NOT NULL DEFAULT 0,
       engagement_ms INTEGER NOT NULL DEFAULT 0,
       landing_path TEXT NOT NULL DEFAULT '',
+      exit_path TEXT NOT NULL DEFAULT '',
+      last_pv_utc TEXT NOT NULL DEFAULT '',
       source TEXT NOT NULL,
       medium TEXT NOT NULL,
       campaign TEXT NOT NULL,
@@ -338,6 +355,17 @@ function initSchemaUnlocked(db: MgaDatabase): void {
 
   migrateEventRawColumns(db);
   migrateSiteColumns(db);
+  addMissingColumns(db, 'daily_page_views', {
+    engagement_ms: 'INTEGER NOT NULL DEFAULT 0',
+    scroll_25: 'INTEGER NOT NULL DEFAULT 0',
+    scroll_50: 'INTEGER NOT NULL DEFAULT 0',
+    scroll_75: 'INTEGER NOT NULL DEFAULT 0',
+    scroll_90: 'INTEGER NOT NULL DEFAULT 0',
+  });
+  addMissingColumns(db, 'sessions', {
+    exit_path: "TEXT NOT NULL DEFAULT ''",
+    last_pv_utc: "TEXT NOT NULL DEFAULT ''",
+  });
 
   const count = db.prepare('SELECT COUNT(*) AS c FROM analytics_sites').get() as { c: number };
   if (count.c === 0) {

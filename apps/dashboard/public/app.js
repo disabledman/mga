@@ -352,7 +352,20 @@ async function refresh() {
     );
 
     const pages = await api('/pages?site_id=s_demo&days=7');
-    fillTable(document.querySelector('#pages tbody'), pages.pages, ['page_path', 'views']);
+    fillTable(
+      document.querySelector('#pages tbody'),
+      (pages.pages || []).map(function (r) {
+        return {
+          page_path: r.page_path,
+          views: r.views,
+          entrances: r.entrances,
+          time: formatDuration(r.avg_engagement_time_sec),
+          scroll: r.scroll_90_pct.toFixed(1) + '%',
+          exit: r.exit_rate_pct.toFixed(1) + '%',
+        };
+      }),
+      ['page_path', 'views', 'entrances', 'time', 'scroll', 'exit']
+    );
 
     const clicks = await api('/clicks?site_id=s_demo&days=7');
     fillTable(document.querySelector('#clicks tbody'), clicks.clicks, ['track_id', 'clicks']);

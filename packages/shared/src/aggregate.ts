@@ -1,6 +1,11 @@
 import { withTransaction, type MgaDatabase } from './db.js';
 import { localDate, normalizeTimeZone } from './time.js';
-import { prepareSessionUpsert, sessionUpsertParams } from './sessions.js';
+import {
+  PAGE_DAILY_UPSERT_SQL,
+  pageDailyContribution,
+  prepareSessionUpsert,
+  sessionUpsertParams,
+} from './sessions.js';
 
 /** Visitors without consent share 'anonymous'; they are not individual visitors. */
 export function isCountableVisitor(visitorId: string | null | undefined): boolean {
@@ -75,7 +80,7 @@ export function rebuildDailyAggregates(db: MgaDatabase): {
   }[];
   const tzBySite = new Map(sites.map((s) => [s.site_id, normalizeTimeZone(s.timezone)]));
 
-  const pv = new Map<string, number>();
+  const pv = new Map<string, ReturnType<typeof pageDailyContribution> & object>();
   const clicks = new Map<string, number>();
   const hourly = new Map<string, { pv: number; cl: number; cu: number }>();
   let events = 0;
@@ -110,9 +115,12 @@ export function rebuildDailyAggregates(db: MgaDatabase): {
     }
     const legacyLinkPv = isLegacyLinkPageView(r.event_name, r.properties_json);
     if (legacyLinkPv) skipped += 1;
-    if (r.event_name === 'page_view' && r.page_path && !legacyLinkPv) {
+    const pageC = pageDailyContribution(r);
+    if (pageC) {
       const key = JSON.stringify([date, r.tenant_id, r.site_id, r.page_path]);
-      pv.set(key, (pv.get(key) ?? 0) + 1);
+      const acc = pv.get(key);
+      if (!acc) pv.set(key, { ...pageC });
+      else for (const k of Object.keys(pageC) as (keyof typeof pageC)[]) acc[k] += pageC[k];
     }
 
     const hourKey = JSON.stringify([utcStatHour(r.event_time_utc), r.tenant_id, r.site_id]);
@@ -130,9 +138,7 @@ export function rebuildDailyAggregates(db: MgaDatabase): {
     }
   }
 
-  const insertPv = db.prepare(
-    `INSERT INTO daily_page_views (stat_date, tenant_id, site_id, page_path, view_count) VALUES (?, ?, ?, ?, ?)`
-  );
+  const insertPv = db.prepare(PAGE_DAILY_UPSERT_SQL);
   const insertClick = db.prepare(
     `INSERT INTO daily_clicks (stat_date, tenant_id, site_id, track_id, click_count) VALUES (?, ?, ?, ?, ?)`
   );
@@ -179,9 +185,9 @@ export function rebuildDailyAggregates(db: MgaDatabase): {
       const [hr, t, s] = JSON.parse(key) as string[];
       insertHourly.run(hr, t, s, h.pv, h.cl, h.cu);
     }
-    for (const [key, n] of pv) {
+    for (const [key, c] of pv) {
       const [d, t, s, p] = JSON.parse(key) as string[];
-      insertPv.run(d, t, s, p, n);
+      insertPv.run({ stat_date: d, tenant_id: t, site_id: s, page_path: p, ...c });
     }
     for (const [key, n] of clicks) {
       const [d, t, s, id] = JSON.parse(key) as string[];

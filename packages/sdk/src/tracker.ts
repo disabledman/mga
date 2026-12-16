@@ -12,6 +12,8 @@ export interface MgaInitOptions {
     outboundLinks?: boolean;
     /** Send user_engagement (foreground time) when the page is hidden/closed. Default true. */
     engagement?: boolean;
+    /** Send scroll events at 25/50/75/90% of page depth, once each per page view. Default true. */
+    scroll?: boolean;
   };
   clickSelector?: string;
   maskQueryParams?: string[];
@@ -231,7 +233,17 @@ function fitToSchema(ev: QueuedEvent): QueuedEvent {
   return ev;
 }
 
-function buildEvent(eventName: string, props?: Record<string, unknown>): QueuedEvent | null {
+/** Page an event belongs to; defaults to the current location. */
+interface PageRef {
+  path: string;
+  url: string;
+}
+
+function buildEvent(
+  eventName: string,
+  props?: Record<string, unknown>,
+  page?: PageRef
+): QueuedEvent | null {
   if (!config || optedOut || isBlockedPath()) return null;
 
   const sessionId = getSessionId();
@@ -257,8 +269,8 @@ function buildEvent(eventName: string, props?: Record<string, unknown>): QueuedE
     client_ts: now,
     session_id: sessionId,
     visitor_id: visitorId,
-    page_url: maskUrl(location.href),
-    page_path: location.pathname,
+    page_url: page?.url ?? maskUrl(location.href),
+    page_path: page?.path ?? location.pathname,
     referrer: document.referrer || undefined,
     user_agent: navigator.userAgent.slice(0, 512),
     ...ua,
@@ -450,7 +462,8 @@ function sendEngagement(): void {
   if (!config || config.autoTrack?.engagement === false) return;
   const ms = takeEngagement();
   if (ms < 1000) return; // ignore flickers (prerender, instant tab switches)
-  const ev = buildEvent('user_engagement', { engagement_time_msec: ms });
+  // Credited to the page being viewed (after an SPA navigation, location already shows the next one).
+  const ev = buildEvent('user_engagement', { engagement_time_msec: ms }, currentPage ?? undefined);
   if (ev) enqueue(ev, Boolean(config.consentRequired && consent === 'pending'));
 }
 
@@ -508,12 +521,56 @@ async function flush(): Promise<void> {
   }
 }
 
+/*
+ * Page-level engagement: the page view currently on screen, and which scroll thresholds it has
+ * reached. A new page view first closes the previous one (its engagement time is sent and
+ * credited to it), then starts fresh counters.
+ */
+let currentPage: PageRef | null = null;
+let scrollMarks = new Set<number>();
+const SCROLL_THRESHOLDS = [25, 50, 75, 90];
+let scrollCheckPending = false;
+
+function beginPageView(): void {
+  if (currentPage && currentPage.path !== location.pathname) {
+    sendEngagement();
+    startEngagement();
+  }
+  currentPage = { path: location.pathname, url: maskUrl(location.href) };
+  scrollMarks = new Set();
+}
+
+function checkScroll(): void {
+  scrollCheckPending = false;
+  if (!config || config.autoTrack?.scroll === false || !currentPage) return;
+  const doc = document.documentElement;
+  const height = Math.max(doc.scrollHeight, document.body ? document.body.scrollHeight : 0);
+  const viewport = window.innerHeight || doc.clientHeight;
+  if (!height || height <= viewport) return; // nothing to scroll (same as GA4: no event)
+  const pct = ((window.scrollY || doc.scrollTop) + viewport) / height * 100;
+  const hold = Boolean(config.consentRequired && consent === 'pending');
+  for (const t of SCROLL_THRESHOLDS) {
+    if (pct >= t && !scrollMarks.has(t)) {
+      scrollMarks.add(t);
+      const ev = buildEvent('scroll', { percent_scrolled: t }, currentPage);
+      if (ev) enqueue(ev, hold);
+    }
+  }
+}
+
+function onScroll(): void {
+  if (scrollCheckPending) return; // at most one check per 250 ms
+  scrollCheckPending = true;
+  setTimeout(checkScroll, 250);
+}
+
 function trackPage(extra?: Record<string, unknown>): void {
   const path = location.pathname + location.search;
   const now = Date.now();
   if (path === lastPageViewPath && now - lastPageViewAt < 1500) return;
   lastPageViewPath = path;
   lastPageViewAt = now;
+  beginPageView();
 
   const hold = Boolean(config?.consentRequired && consent === 'pending');
   const ev = buildEvent('page_view', extra);
@@ -752,6 +809,7 @@ function bootstrap(): void {
   w.MgaAnalytics = fn;
 
   window.addEventListener('pagehide', onPageHidden);
+  window.addEventListener('scroll', onScroll, { passive: true });
   document.addEventListener('visibilitychange', () => {
     // Mobile browsers may discard a hidden page without firing pagehide.
     if (document.visibilityState === 'hidden') onPageHidden();

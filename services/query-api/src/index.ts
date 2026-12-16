@@ -251,16 +251,63 @@ app.get('/v1/reports/pages', async (request) => {
 
   const rows = db
     .prepare(
-      `SELECT page_path, SUM(view_count) AS views
+      `SELECT page_path, SUM(view_count) AS views, SUM(engagement_ms) AS engagement_ms,
+              SUM(scroll_25) AS scroll_25, SUM(scroll_50) AS scroll_50,
+              SUM(scroll_75) AS scroll_75, SUM(scroll_90) AS scroll_90
        FROM daily_page_views
        WHERE tenant_id = ? AND site_id = ? AND stat_date >= ?
        GROUP BY page_path
+       HAVING SUM(view_count) > 0
        ORDER BY views DESC
        LIMIT 50`
     )
-    .all(tenantId, site_id, since);
+    .all(tenantId, site_id, since) as {
+    page_path: string;
+    views: number;
+    engagement_ms: number;
+    scroll_25: number;
+    scroll_50: number;
+    scroll_75: number;
+    scroll_90: number;
+  }[];
 
-  return { tenant_id: tenantId, site_id, timezone: timeZone, since, pages: rows };
+  // Entrances / exits: sessions (started in the window) whose first / last page view was here.
+  const paths = rows.map((r) => r.page_path);
+  const countBy = (col: 'landing_path' | 'exit_path') => {
+    if (paths.length === 0) return new Map<string, number>();
+    const list = db
+      .prepare(
+        `SELECT ${col} AS p, COUNT(*) AS c FROM sessions
+         WHERE tenant_id = ? AND site_id = ? AND stat_date >= ?
+           AND ${col} IN (${paths.map(() => '?').join(',')})
+         GROUP BY ${col}`
+      )
+      .all(tenantId, site_id, since, ...paths) as { p: string; c: number }[];
+    return new Map(list.map((x) => [x.p, x.c]));
+  };
+  const entrances = countBy('landing_path');
+  const exits = countBy('exit_path');
+
+  const pct = (n: number, d: number) => (d ? Math.round((n / d) * 1000) / 10 : 0);
+  const pages = rows.map((r) => {
+    const ex = exits.get(r.page_path) ?? 0;
+    return {
+      page_path: r.page_path,
+      views: r.views,
+      entrances: entrances.get(r.page_path) ?? 0,
+      exits: ex,
+      // GA: exits / views of the page. Can exceed 100% only for views from outside the window.
+      exit_rate_pct: Math.min(pct(ex, r.views), 100),
+      // GA4 "average engagement time per view".
+      avg_engagement_time_sec: r.views ? Math.round((r.engagement_ms / 1000 / r.views) * 10) / 10 : 0,
+      scroll_25_pct: Math.min(pct(r.scroll_25, r.views), 100),
+      scroll_50_pct: Math.min(pct(r.scroll_50, r.views), 100),
+      scroll_75_pct: Math.min(pct(r.scroll_75, r.views), 100),
+      scroll_90_pct: Math.min(pct(r.scroll_90, r.views), 100),
+    };
+  });
+
+  return { tenant_id: tenantId, site_id, timezone: timeZone, since, pages };
 });
 
 app.get('/v1/reports/clicks', async (request) => {

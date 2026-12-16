@@ -5,6 +5,8 @@ import {
   getSiteTimeZone,
   initSchema,
   isCountableVisitor,
+  PAGE_DAILY_UPSERT_SQL,
+  pageDailyContribution,
   prepareSessionUpsert,
   sessionUpsertParams,
   isLegacyLinkPageView,
@@ -42,12 +44,8 @@ const insertEvent = db.prepare(`
   )
 `);
 
-const upsertPageView = db.prepare(`
-  INSERT INTO daily_page_views (stat_date, tenant_id, site_id, page_path, view_count)
-  VALUES (@stat_date, @tenant_id, @site_id, @page_path, 1)
-  ON CONFLICT(stat_date, tenant_id, site_id, page_path)
-  DO UPDATE SET view_count = view_count + 1
-`);
+// Views, per-page engagement time and scroll thresholds (see pageDailyContribution).
+const upsertPageDaily = db.prepare(PAGE_DAILY_UPSERT_SQL);
 
 const upsertClick = db.prepare(`
   INSERT INTO daily_clicks (stat_date, tenant_id, site_id, track_id, click_count)
@@ -133,12 +131,14 @@ function aggregateEvent(ev: MssqlEventDto): void {
     cu,
   });
 
-  if (ev.event_name === 'page_view' && ev.page_path && !legacyLinkPv) {
-    upsertPageView.run({
+  const pageContribution = pageDailyContribution(ev);
+  if (pageContribution) {
+    upsertPageDaily.run({
       stat_date: date,
       tenant_id: ev.tenant_id,
       site_id: ev.site_id,
-      page_path: ev.page_path,
+      page_path: ev.page_path as string,
+      ...pageContribution,
     });
   }
 

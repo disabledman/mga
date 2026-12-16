@@ -50,6 +50,11 @@ CREATE TABLE analytics.DailyPageViews (
     PagePath     NVARCHAR(2048) NOT NULL,
     PagePathHash AS CAST(HASHBYTES('SHA2_256', PagePath) AS BINARY(32)) PERSISTED NOT NULL,
     ViewCount    BIGINT         NOT NULL DEFAULT 0,
+    EngagementMs BIGINT         NOT NULL DEFAULT 0,  -- user_engagement credited to this page
+    Scroll25     BIGINT         NOT NULL DEFAULT 0,  -- scroll events with percent_scrolled = 25
+    Scroll50     BIGINT         NOT NULL DEFAULT 0,
+    Scroll75     BIGINT         NOT NULL DEFAULT 0,
+    Scroll90     BIGINT         NOT NULL DEFAULT 0,
     CONSTRAINT PK_DailyPageViews PRIMARY KEY (StatDate, TenantId, SiteId, PagePathHash)
 );
 GO
@@ -112,6 +117,8 @@ CREATE TABLE analytics.Sessions (
     Interactions  INT             NOT NULL DEFAULT 0,
     EngagementMs  BIGINT          NOT NULL DEFAULT 0,
     LandingPath   NVARCHAR(2048)  NOT NULL DEFAULT '',
+    ExitPath      NVARCHAR(2048)  NOT NULL DEFAULT '',  -- page of the latest page_view
+    LastPageViewUtc DATETIME2(3)  NULL,                 -- replace ExitPath only when later
     Source        NVARCHAR(128)   NOT NULL,
     Medium        NVARCHAR(128)   NOT NULL,
     Campaign      NVARCHAR(128)   NOT NULL,
