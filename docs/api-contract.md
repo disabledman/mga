@@ -98,6 +98,7 @@ Mock 實作：`visitor_id` 換成隨機的 `deleted-<32 hex>`（不保留原 id 
 - `event_time_utc` 已由 Collector 修正裝置時鐘誤差（見 README「事件時間」），不會晚於 Collector 收到的時間，也不早於收到前 72 小時。
 - `DailyPageViews` 的主鍵是 `(StatDate, TenantId, SiteId, PagePathHash)`；`PagePathHash` 是 SQL Server 自動計算的 `HASHBYTES('SHA2_256', PagePath)`（persisted），寫入端只需寫 `PagePath`，upsert 時以 hash 比對（範例見 schema.sql 註解）。舊版以 `PagePath` 為主鍵的資料庫請執行 [sql/migrations/001-daily-page-views-hash-key.sql](../sql/migrations/001-daily-page-views-hash-key.sql)。
 - `DailyClicks.TrackId` 上限 128 字元；由 `link_url` 組成的 `link:<url>` 需截斷至 128。
+- 工作階段與流量來源報表讀 `Sessions`，寫入每筆事件時需同步維護（含 `anonymous`）：合併規則、參與判定與來源分類見 schema.sql 註解及 `packages/shared/src/sessions.ts`、`attribution.ts`（真實 API 需比照）。`user_engagement` 事件的 `properties_json.engagement_time_msec` 累加到 `EngagementMs`（單筆上限 30 分鐘），不計入 PV／點擊。
 - 訪客報表讀 `Visitors` / `DailyVisitors`，寫入每筆事件時需同步維護（`VisitorId = 'anonymous'` 除外）：`Visitors` 以 `MIN` / `MAX` 更新 `FirstSeenUtc` / `LastSeenUtc`（事件可能晚到、順序不定）；`DailyVisitors` 以站點時區的 `StatDate` 不存在才插入。GDPR 匿名化 visitor 時，這兩張表的 `VisitorId` 要一併改成新的匿名 id；保留期清理時刪除 `StatDate` / `LastSeenUtc` 早於期限的列。
 
 JSON Schema：[schemas/event.schema.json](../schemas/event.schema.json)、[schemas/mssql-batch.schema.json](../schemas/mssql-batch.schema.json)。

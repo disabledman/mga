@@ -142,7 +142,7 @@ npm run db:reset         # 清空全部分析資料後重建 DB（需先停 dev/
 | `tenantId` | `t_demo` | 租戶 ID（報表查詢用） |
 | `apiHost` | 動態或正式網域 | Collect API 根 URL，**不含** `/v1/collect` |
 | `consentRequired` | `false` | `true` 時須先 `analytics('consent','grant')` 才送事件。同意前 SDK **不讀寫任何 Cookie 或 localStorage**：事件先暫存在記憶體（session id 只存在記憶體），同意後才寫入 `_mga_vid` / `_mga_sid` 並送出，暫存事件併入同一個 session。`consent('deny')` 或 `opt_out` 會刪除既有的 MGA Cookie |
-| `autoTrack` | pageView / clicks / outboundLinks | 自動追蹤 |
+| `autoTrack` | pageView / clicks / outboundLinks / engagement | 自動追蹤；`engagement`（預設 `true`）在頁面切到背景或關閉時送出 `user_engagement`，記錄前景停留毫秒數，用於參與率與平均互動時間 |
 | `clickSelector` | `[data-track], a[href]` | 點擊委派選擇器 |
 | `blockPaths` | `['/account/*']` | 不送事件的路徑 |
 | `sampleRate` | `1`（全送） | 抽樣比例 0～1。**以訪客為單位**決定（同一訪客跨頁、跨次造訪結果一致；未同意 Cookie 前以 session 決定），被抽中訪客的所有事件都會送出並帶 `properties.sample_rate`，報表可用「計數 ÷ sample_rate」還原 |
@@ -584,3 +584,12 @@ npm run db:anonymize-ips
 - `GET /v1/reports/visitors?site_id=s_demo` — 不重複訪客、新/回訪客、滾動 7 天留存率（可選 `date=YYYY-MM-DD`）
 - `GET /v1/reports/pages?site_id=s_demo`
 - `GET /v1/reports/clicks?site_id=s_demo`
+- `GET /v1/reports/sessions?site_id=s_demo&days=7` — 工作階段數、參與數／參與率、跳出率、每次工作階段瀏覽頁數、平均工作階段時長、平均互動時間（總計與每日）
+- `GET /v1/reports/acquisition?site_id=s_demo&days=7&dimension=channel` — 依流量來源分組的工作階段指標；`dimension` 可為 `channel`、`source_medium`、`source`、`medium`、`campaign`、`landing_page`
+
+**工作階段與流量來源的定義**
+
+- **工作階段**：同一個 `session_id`（閒置 30 分鐘換新）。日期以工作階段開始時間的站點時區日期計。
+- **參與工作階段**（同 GA4）：前景停留 ≥ 10 秒、瀏覽 ≥ 2 頁，或有點擊／自訂事件；**跳出率 = 100% − 參與率**。前景停留時間來自 SDK 的 `user_engagement` 事件（頁面切到背景或關閉時送出），舊版 SDK 無此事件時改以工作階段首末事件間隔 ≥ 10 秒判斷。
+- **流量來源**：由工作階段**第一個事件**的網址與參照網址決定：`utm_source` / `utm_medium` / `utm_campaign` → 廣告點擊 ID（`gclid` → google / cpc，`msclkid` → bing / cpc）→ 參照網址（搜尋引擎 → organic、社群網站 → social、其他網站 → referral）→ `(direct) / (none)`。同站參照視為直接流量。管道（`channel`）比照 GA 預設管道分組：Direct、Organic Search、Paid Search、Organic Social、Paid Social、Email、Referral、Display、Affiliates、Paid Other、Unassigned。
+- 從舊版升級後執行一次 `npm run db:rebuild-aggregates` 以建立既有事件的工作階段資料。

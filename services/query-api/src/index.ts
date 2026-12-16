@@ -2,6 +2,7 @@ import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import {
   addDays,
+  ENGAGED_SQL,
   getDlqCount,
   getProcessingDepth,
   getQueueDepth,
@@ -280,6 +281,120 @@ app.get('/v1/reports/clicks', async (request) => {
     .all(tenantId, site_id, since);
 
   return { tenant_id: tenantId, site_id, timezone: timeZone, since, clicks: rows };
+});
+
+// ---- Sessions & acquisition (from the sessions rollup) ----
+
+const SESSION_METRICS_SQL = `
+  COUNT(*) AS sessions,
+  SUM(CASE WHEN ${ENGAGED_SQL} THEN 1 ELSE 0 END) AS engaged_sessions,
+  SUM(page_views) AS page_views,
+  SUM(engagement_ms) AS engagement_ms,
+  SUM((julianday(end_utc) - julianday(start_utc)) * 86400) AS duration_sec`;
+
+interface SessionAgg {
+  sessions: number;
+  engaged_sessions: number | null;
+  page_views: number | null;
+  engagement_ms: number | null;
+  duration_sec: number | null;
+}
+
+const round1 = (n: number) => Math.round(n * 10) / 10;
+
+/** GA4-style session metrics; bounce rate = 100 - engagement rate. */
+function sessionMetrics(r: SessionAgg) {
+  const n = r.sessions || 0;
+  const engaged = r.engaged_sessions ?? 0;
+  const engagementRate = n ? (engaged / n) * 100 : 0;
+  return {
+    sessions: n,
+    engaged_sessions: engaged,
+    engagement_rate_pct: round1(engagementRate),
+    bounce_rate_pct: n ? round1(100 - engagementRate) : 0,
+    pages_per_session: n ? Math.round(((r.page_views ?? 0) / n) * 100) / 100 : 0,
+    avg_session_duration_sec: n ? round1((r.duration_sec ?? 0) / n) : 0,
+    avg_engagement_time_sec: n ? round1((r.engagement_ms ?? 0) / 1000 / n) : 0,
+  };
+}
+
+app.get('/v1/reports/sessions', async (request) => {
+  const tenantId = requireTenant(request);
+  const { site_id, days } = request.query as { site_id: string /* validated by preHandler */; days?: string };
+  const timeZone = getSiteTimeZone(db, site_id);
+  const since = windowStart(timeZone, days);
+
+  const total = db
+    .prepare(
+      `SELECT ${SESSION_METRICS_SQL} FROM sessions
+       WHERE tenant_id = ? AND site_id = ? AND stat_date >= ?`
+    )
+    .get(tenantId, site_id, since) as unknown as SessionAgg;
+  const daily = db
+    .prepare(
+      `SELECT stat_date, ${SESSION_METRICS_SQL} FROM sessions
+       WHERE tenant_id = ? AND site_id = ? AND stat_date >= ?
+       GROUP BY stat_date ORDER BY stat_date`
+    )
+    .all(tenantId, site_id, since) as unknown as (SessionAgg & { stat_date: string })[];
+
+  return {
+    tenant_id: tenantId,
+    site_id,
+    timezone: timeZone,
+    since,
+    totals: sessionMetrics(total),
+    daily: daily.map((d) => ({ date: d.stat_date, ...sessionMetrics(d) })),
+  };
+});
+
+/** Allowed acquisition dimensions -> sessions columns (whitelist: never interpolate user input). */
+const ACQUISITION_DIMENSIONS: Record<string, string[]> = {
+  channel: ['channel'],
+  source_medium: ['source', 'medium'],
+  source: ['source'],
+  medium: ['medium'],
+  campaign: ['campaign', 'source', 'medium'],
+  landing_page: ['landing_path'],
+};
+
+app.get('/v1/reports/acquisition', async (request, reply) => {
+  const tenantId = requireTenant(request);
+  const { site_id, days, dimension = 'channel' } = request.query as {
+    site_id: string /* validated by preHandler */;
+    days?: string;
+    dimension?: string;
+  };
+  const cols = ACQUISITION_DIMENSIONS[dimension];
+  if (!cols) {
+    return reply
+      .code(400)
+      .send({ error: 'invalid_dimension', allowed: Object.keys(ACQUISITION_DIMENSIONS) });
+  }
+  const timeZone = getSiteTimeZone(db, site_id);
+  const since = windowStart(timeZone, days);
+  const colList = cols.join(', ');
+  const rows = db
+    .prepare(
+      `SELECT ${colList}, ${SESSION_METRICS_SQL} FROM sessions
+       WHERE tenant_id = ? AND site_id = ? AND stat_date >= ?
+       GROUP BY ${colList}
+       ORDER BY sessions DESC
+       LIMIT 50`
+    )
+    .all(tenantId, site_id, since) as unknown as (SessionAgg & Record<string, string>)[];
+
+  return {
+    tenant_id: tenantId,
+    site_id,
+    timezone: timeZone,
+    since,
+    dimension,
+    rows: rows.map((r) => ({
+      ...Object.fromEntries(cols.map((c) => [c, r[c]])),
+      ...sessionMetrics(r),
+    })),
+  };
 });
 
 app.get('/v1/reports/hourly', async (request) => {

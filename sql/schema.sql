@@ -93,6 +93,38 @@ CREATE INDEX IX_DailyVisitors_Visitor
     ON analytics.DailyVisitors (TenantId, SiteId, VisitorId, StatDate);
 GO
 
+-- Sessions: one row per session, maintained on ingest (order-independent merge):
+--   StartUtc = MIN, EndUtc = MAX, PageViews / Interactions / EngagementMs summed;
+--   StatDate (site time zone), LandingPath, Source, Medium, Campaign, Channel come from the
+--   session's earliest event (replace them when an earlier event arrives).
+--   Engaged = EngagementMs >= 10000 OR PageViews >= 2 OR Interactions >= 1
+--             (OR, when EngagementMs = 0, EndUtc - StartUtc >= 10 s).
+-- Key size: 64 + 64 + 128 = 256 bytes. LandingPath is not indexed.
+CREATE TABLE analytics.Sessions (
+    TenantId      NVARCHAR(32)    NOT NULL,
+    SiteId        NVARCHAR(32)    NOT NULL,
+    SessionId     VARCHAR(64)     NOT NULL,
+    VisitorId     VARCHAR(64)     NOT NULL,
+    StatDate      DATE            NOT NULL,
+    StartUtc      DATETIME2(3)    NOT NULL,
+    EndUtc        DATETIME2(3)    NOT NULL,
+    PageViews     INT             NOT NULL DEFAULT 0,
+    Interactions  INT             NOT NULL DEFAULT 0,
+    EngagementMs  BIGINT          NOT NULL DEFAULT 0,
+    LandingPath   NVARCHAR(2048)  NOT NULL DEFAULT '',
+    Source        NVARCHAR(128)   NOT NULL,
+    Medium        NVARCHAR(128)   NOT NULL,
+    Campaign      NVARCHAR(128)   NOT NULL,
+    Channel       NVARCHAR(32)    NOT NULL,
+    CONSTRAINT PK_Sessions PRIMARY KEY (TenantId, SiteId, SessionId)
+);
+GO
+
+CREATE INDEX IX_Sessions_Date
+    ON analytics.Sessions (TenantId, SiteId, StatDate)
+    INCLUDE (StartUtc, EndUtc, PageViews, Interactions, EngagementMs, Source, Medium, Campaign, Channel);
+GO
+
 CREATE TABLE analytics.HourlySiteStats (
     StatHour     DATETIME2(0)   NOT NULL,
     TenantId     NVARCHAR(32)   NOT NULL,

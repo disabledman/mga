@@ -35,6 +35,7 @@ export interface PurgeResult {
   deleted_queue: number;
   deleted_daily_visitors: number;
   deleted_visitors: number;
+  deleted_sessions: number;
   deleted_dlq: number;
   wal_checkpoint: 'truncated' | 'busy';
 }
@@ -62,6 +63,7 @@ export async function purgeExpiredEvents(
     cutoffIso.slice(0, 10),
   ]);
   const deleted_visitors = await deleteInChunks(db, 'visitors', 'last_seen_utc < ?', [cutoffIso]);
+  const deleted_sessions = await deleteInChunks(db, 'sessions', 'start_utc < ?', [cutoffIso]);
   const deleted_queue = await deleteInChunks(db, 'event_queue', 'created_at < ?', [cutoffSql]);
 
   let deleted_dlq = 0;
@@ -89,6 +91,7 @@ export async function purgeExpiredEvents(
     deleted_queue,
     deleted_daily_visitors,
     deleted_visitors,
+    deleted_sessions,
     deleted_dlq,
     wal_checkpoint,
   };

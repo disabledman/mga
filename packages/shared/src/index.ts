@@ -13,3 +13,5 @@ export * from './proxy.js';
 export * from './ratelimit.js';
 export * from './eventtime.js';
 export * from './logging.js';
+export * from './attribution.js';
+export * from './sessions.js';

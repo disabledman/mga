@@ -21,6 +21,23 @@
       <div id="hourlyTooltip" class="chart-tooltip" hidden></div>
     </div>
   </section>
+  <section>
+    <h2>工作階段（近 7 天）</h2>
+    <p class="section-note">參與 = 前景停留 ≥ 10 秒、瀏覽 ≥ 2 頁，或有點擊 / 自訂事件；跳出率 = 100% − 參與率（同 GA4）</p>
+    <div class="cards" id="sessionCards"></div>
+  </section>
+  <div class="grid">
+    <section>
+      <h2>流量管道</h2>
+      <p class="section-note">依工作階段第一個事件判斷（UTM → 廣告點擊 ID → 參照網址 → 直接）</p>
+      <table id="channels"><thead><tr><th>管道</th><th>工作階段</th><th>參與率</th><th>平均互動時間</th></tr></thead><tbody></tbody></table>
+    </section>
+    <section>
+      <h2>來源 / 媒介</h2>
+      <p class="section-note">近 7 天 Top 50</p>
+      <table id="sources"><thead><tr><th>來源 / 媒介</th><th>工作階段</th><th>跳出率</th><th>平均互動時間</th></tr></thead><tbody></tbody></table>
+    </section>
+  </div>
   <div class="grid">
     <section>
       <h2>頁面 Top</h2>

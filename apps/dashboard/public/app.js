@@ -116,6 +116,47 @@ function renderVisitorCards(data) {
   document.getElementById('overview').insertAdjacentHTML('beforeend', html);
 }
 
+const CHANNEL_LABELS = {
+  Direct: '直接',
+  'Organic Search': '自然搜尋',
+  'Paid Search': '付費搜尋',
+  'Organic Social': '社群',
+  'Paid Social': '付費社群',
+  Email: 'Email',
+  Referral: '推薦連結',
+  Display: '多媒體廣告',
+  Affiliates: '聯盟行銷',
+  'Paid Other': '其他付費',
+  Unassigned: '未分類',
+};
+
+function formatDuration(sec) {
+  const s = Math.round(Number(sec) || 0);
+  const m = Math.floor(s / 60);
+  return m ? m + ' 分 ' + (s % 60) + ' 秒' : s + ' 秒';
+}
+
+function renderSessionCards(t) {
+  const items = [
+    [String(t.sessions ?? 0), '工作階段'],
+    [(t.engagement_rate_pct ?? 0).toFixed(1) + '%', '參與率'],
+    [(t.bounce_rate_pct ?? 0).toFixed(1) + '%', '跳出率'],
+    [formatDuration(t.avg_engagement_time_sec), '平均互動時間'],
+    [String(t.pages_per_session ?? 0), '每次工作階段瀏覽頁數'],
+  ];
+  document.getElementById('sessionCards').innerHTML = items
+    .map(function (pair) {
+      return (
+        '<div class="card"><div class="value">' +
+        escapeHtml(pair[0]) +
+        '</div><div class="label">' +
+        escapeHtml(pair[1]) +
+        '</div></div>'
+      );
+    })
+    .join('');
+}
+
 let hourlyHitRegions = [];
 
 function canvasPoint(canvas, clientX, clientY) {
@@ -278,6 +319,37 @@ async function refresh() {
 
     const visitors = await api('/visitors?site_id=s_demo');
     renderVisitorCards(visitors);
+
+    const sessions = await api('/sessions?site_id=s_demo&days=7');
+    renderSessionCards(sessions.totals || {});
+
+    const channels = await api('/acquisition?site_id=s_demo&days=7&dimension=channel');
+    fillTable(
+      document.querySelector('#channels tbody'),
+      (channels.rows || []).map(function (r) {
+        return {
+          channel: CHANNEL_LABELS[r.channel] || r.channel,
+          sessions: r.sessions,
+          engagement: r.engagement_rate_pct.toFixed(1) + '%',
+          time: formatDuration(r.avg_engagement_time_sec),
+        };
+      }),
+      ['channel', 'sessions', 'engagement', 'time']
+    );
+
+    const sources = await api('/acquisition?site_id=s_demo&days=7&dimension=source_medium');
+    fillTable(
+      document.querySelector('#sources tbody'),
+      (sources.rows || []).map(function (r) {
+        return {
+          sm: r.source + ' / ' + r.medium,
+          sessions: r.sessions,
+          bounce: r.bounce_rate_pct.toFixed(1) + '%',
+          time: formatDuration(r.avg_engagement_time_sec),
+        };
+      }),
+      ['sm', 'sessions', 'bounce', 'time']
+    );
 
     const pages = await api('/pages?site_id=s_demo&days=7');
     fillTable(document.querySelector('#pages tbody'), pages.pages, ['page_path', 'views']);

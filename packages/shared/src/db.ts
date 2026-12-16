@@ -303,6 +303,28 @@ function initSchemaUnlocked(db: MgaDatabase): void {
     CREATE INDEX IF NOT EXISTS idx_daily_visitors_visitor
       ON daily_visitors(tenant_id, site_id, visitor_id, stat_date);
 
+    -- sessions: one row per session (see sessions.ts). stat_date = local date of session start.
+    CREATE TABLE IF NOT EXISTS sessions (
+      tenant_id TEXT NOT NULL,
+      site_id TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      visitor_id TEXT NOT NULL,
+      stat_date TEXT NOT NULL,
+      start_utc TEXT NOT NULL,
+      end_utc TEXT NOT NULL,
+      page_views INTEGER NOT NULL DEFAULT 0,
+      interactions INTEGER NOT NULL DEFAULT 0,
+      engagement_ms INTEGER NOT NULL DEFAULT 0,
+      landing_path TEXT NOT NULL DEFAULT '',
+      source TEXT NOT NULL,
+      medium TEXT NOT NULL,
+      campaign TEXT NOT NULL,
+      channel TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, site_id, session_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_sessions_date
+      ON sessions(tenant_id, site_id, stat_date);
+
     CREATE TABLE IF NOT EXISTS hourly_site_stats (
       stat_hour TEXT NOT NULL,
       tenant_id TEXT NOT NULL,

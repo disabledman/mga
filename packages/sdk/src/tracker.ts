@@ -10,6 +10,8 @@ export interface MgaInitOptions {
     pageView?: boolean;
     clicks?: boolean;
     outboundLinks?: boolean;
+    /** Send user_engagement (foreground time) when the page is hidden/closed. Default true. */
+    engagement?: boolean;
   };
   clickSelector?: string;
   maskQueryParams?: string[];
@@ -422,6 +424,41 @@ function restoreUnsent(): void {
  * sendBeacon survives unload; if it refuses (size/quota), try a keepalive fetch and also
  * persist the events so the next page load resends them (duplicates are de-duplicated).
  */
+/*
+ * Engagement time (GA4-style): time the page spends in the foreground. Accumulated while
+ * visible and sent as a user_engagement event whenever the page is hidden or closed, so the
+ * server can tell a 2-minute read from a bounce even on single-page visits.
+ */
+let visibleSince = 0;
+let engagedMs = 0;
+
+function startEngagement(): void {
+  if (document.visibilityState === 'visible' && !visibleSince) visibleSince = Date.now();
+}
+
+function takeEngagement(): number {
+  if (visibleSince) {
+    engagedMs += Math.max(0, Date.now() - visibleSince);
+    visibleSince = 0;
+  }
+  const ms = engagedMs;
+  engagedMs = 0;
+  return ms;
+}
+
+function sendEngagement(): void {
+  if (!config || config.autoTrack?.engagement === false) return;
+  const ms = takeEngagement();
+  if (ms < 1000) return; // ignore flickers (prerender, instant tab switches)
+  const ev = buildEvent('user_engagement', { engagement_time_msec: ms });
+  if (ev) enqueue(ev, Boolean(config.consentRequired && consent === 'pending'));
+}
+
+function onPageHidden(): void {
+  sendEngagement();
+  flushOnUnload();
+}
+
 function flushOnUnload(): void {
   if (!config || !canSend()) return;
   while (queue.length) {
@@ -611,6 +648,7 @@ function processCommand(args: Command): void {
           document.addEventListener('click', onDocumentClick, true);
         }
         hookSpa();
+        startEngagement();
         restoreUnsent();
         if (config.autoTrack?.pageView !== false) {
           trackPage();
@@ -713,10 +751,11 @@ function bootstrap(): void {
   w.analytics = fn;
   w.MgaAnalytics = fn;
 
-  window.addEventListener('pagehide', flushOnUnload);
+  window.addEventListener('pagehide', onPageHidden);
   document.addEventListener('visibilitychange', () => {
     // Mobile browsers may discard a hidden page without firing pagehide.
-    if (document.visibilityState === 'hidden') flushOnUnload();
+    if (document.visibilityState === 'hidden') onPageHidden();
+    else startEngagement();
   });
 }
 

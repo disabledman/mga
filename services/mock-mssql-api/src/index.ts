@@ -5,6 +5,8 @@ import {
   getSiteTimeZone,
   initSchema,
   isCountableVisitor,
+  prepareSessionUpsert,
+  sessionUpsertParams,
   isLegacyLinkPageView,
   localDate,
   mssqlBatchRequestSchema,
@@ -93,6 +95,8 @@ const insertDailyVisitor = db.prepare(`
   VALUES (@tenant_id, @site_id, @stat_date, @visitor_id)
 `);
 
+const upsertSession = prepareSessionUpsert(db);
+
 function statDate(iso: string, siteId: string): string {
   return localDate(iso, siteTimeZone(siteId));
 }
@@ -111,6 +115,8 @@ function aggregateEvent(ev: MssqlEventDto): void {
   if (ev.event_name === 'page_view') pv = legacyLinkPv ? 0 : 1;
   else if (ev.event_name === 'click' || ev.event_name === 'outbound_click') cl = 1;
   else if (ev.event_name.startsWith('custom:')) cu = 1;
+
+  upsertSession.run(sessionUpsertParams(ev, siteTimeZone(ev.site_id)));
 
   if (isCountableVisitor(ev.visitor_id)) {
     const who = { tenant_id: ev.tenant_id, site_id: ev.site_id, visitor_id: ev.visitor_id };
@@ -263,6 +269,7 @@ app.delete('/internal/analytics/visitors/:visitorId', async (request, reply) => 
     // Rollups follow the new id, so visitor counts stay consistent with event_raw.
     db.prepare(`UPDATE visitors SET visitor_id = ? WHERE tenant_id = ? AND visitor_id = ?`).run(...args);
     db.prepare(`UPDATE daily_visitors SET visitor_id = ? WHERE tenant_id = ? AND visitor_id = ?`).run(...args);
+    db.prepare(`UPDATE sessions SET visitor_id = ? WHERE tenant_id = ? AND visitor_id = ?`).run(...args);
   });
   return { anonymized: changes };
 });

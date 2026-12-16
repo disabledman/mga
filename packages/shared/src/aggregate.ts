@@ -1,5 +1,6 @@
 import { withTransaction, type MgaDatabase } from './db.js';
 import { localDate, normalizeTimeZone } from './time.js';
+import { prepareSessionUpsert, sessionUpsertParams } from './sessions.js';
 
 /** Visitors without consent share 'anonymous'; they are not individual visitors. */
 export function isCountableVisitor(visitorId: string | null | undefined): boolean {
@@ -65,6 +66,7 @@ export function rebuildDailyAggregates(db: MgaDatabase): {
   hourly_rows: number;
   visitor_rows: number;
   daily_visitor_rows: number;
+  session_rows: number;
   skipped_link_page_views: number;
 } {
   const sites = db.prepare(`SELECT site_id, timezone FROM analytics_sites`).all() as {
@@ -82,7 +84,7 @@ export function rebuildDailyAggregates(db: MgaDatabase): {
   const rows = db
     .prepare(
       `SELECT tenant_id, site_id, event_name, event_time_utc, page_path, track_id, properties_json,
-              visitor_id
+              visitor_id, session_id, page_url, referrer
        FROM event_raw`
     )
     .all() as {
@@ -94,6 +96,9 @@ export function rebuildDailyAggregates(db: MgaDatabase): {
     track_id: string | null;
     properties_json: string | null;
     visitor_id: string;
+    session_id: string;
+    page_url: string | null;
+    referrer: string | null;
   }[];
   const dailyVisitors = new Set<string>();
 
@@ -141,6 +146,7 @@ export function rebuildDailyAggregates(db: MgaDatabase): {
     `INSERT INTO daily_visitors (tenant_id, site_id, stat_date, visitor_id) VALUES (?, ?, ?, ?)`
   );
   let visitorRows = 0;
+  const upsertSession = prepareSessionUpsert(db);
 
   withTransaction(db, () => {
     db.exec(`DELETE FROM daily_page_views`);
@@ -148,6 +154,12 @@ export function rebuildDailyAggregates(db: MgaDatabase): {
     db.exec(`DELETE FROM hourly_site_stats`);
     db.exec(`DELETE FROM daily_visitors`);
     db.exec(`DELETE FROM visitors`);
+    db.exec(`DELETE FROM sessions`);
+    for (const r of rows) {
+      upsertSession.run(
+        sessionUpsertParams(r, tzBySite.get(r.site_id) ?? normalizeTimeZone(undefined))
+      );
+    }
     visitorRows = Number(
       db
         .prepare(
@@ -184,6 +196,9 @@ export function rebuildDailyAggregates(db: MgaDatabase): {
     hourly_rows: hourly.size,
     visitor_rows: visitorRows,
     daily_visitor_rows: dailyVisitors.size,
+    session_rows: Number(
+      (db.prepare(`SELECT COUNT(*) AS c FROM sessions`).get() as { c: number }).c
+    ),
     skipped_link_page_views: skipped,
   };
 }
