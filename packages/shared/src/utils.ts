@@ -13,12 +13,6 @@ function headerValue(headers: RequestHeaders, name: string): string | undefined 
   return undefined;
 }
 
-export function extractClientIp(headers: RequestHeaders, fallbackIp?: string): string | undefined {
-  const forwarded = headerValue(headers, 'x-forwarded-for');
-  const raw = forwarded?.split(',')[0]?.trim() || fallbackIp?.trim();
-  return raw || undefined;
-}
-
 export function resolveCountryCode(headers: RequestHeaders): string | undefined {
   const candidates = [
     headerValue(headers, 'cf-ipcountry'),
@@ -78,6 +72,23 @@ export function anonymizeIp(ip: string | undefined): string | undefined {
     return `${groups[6] >> 8}.${groups[6] & 0xff}.${groups[7] >> 8}.0`;
   }
   return groups.slice(0, 3).map((g) => g.toString(16)).join(':') + '::';
+}
+
+/**
+ * In-memory rate-limit key for a client IP: IPv4 as-is, IPv6 by /64 (one subscriber usually
+ * owns a whole /64 and could otherwise rotate addresses to dodge the limit).
+ */
+export function rateLimitIpKey(ip: string | undefined): string {
+  if (!ip) return 'unknown';
+  const addr = ip.trim().replace(/%.*$/, '');
+  const mapped = addr.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i);
+  if (mapped) return mapped[1];
+  if (isIPv4(addr)) return addr;
+  if (isIPv6(addr)) {
+    const groups = expandIpv6(addr);
+    if (groups) return groups.slice(0, 4).map((g) => g.toString(16)).join(':') + '::/64';
+  }
+  return 'unknown';
 }
 
 export type IpStorageMode = 'anonymized' | 'none' | 'full';

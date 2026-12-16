@@ -256,7 +256,13 @@ MGA_ADMIN_TOKEN=<admin token，至少 24 字元>
 MGA_IP_MODE=anonymized
 ```
 
-`MGA_IP_MODE` 決定 `client_ip` 怎麼儲存：`anonymized`（預設，IPv4 保留前 3 段、IPv6 保留前 48 bits，同 GA 作法）、`none`（不儲存）、`full`（完整 IP，需自行確認個資合規）。限流仍以記憶體中的來源 IP 計算，不受此設定影響。
+`MGA_IP_MODE` 決定 `client_ip` 怎麼儲存：`anonymized`（預設，IPv4 保留前 3 段、IPv6 保留前 48 bits，同 GA 作法）、`none`（不儲存）、`full`（完整 IP，需自行確認個資合規）。限流只在記憶體中以來源 IP 計算（IPv4 單一位址、IPv6 以 `/64` 為單位），不受此設定影響。
+
+`MGA_TRUST_PROXY` 決定信任哪些反向代理（預設 `loopback`，即同機的 Nginx）：只有直接連線來自這些位址時，Collector 才採用 `X-Forwarded-For`（取最右邊第一個非受信任位址）與 `CF-IPCountry` 等 Geo Header；直接連到 Collector 的客戶端送這些 Header 一律忽略，無法偽造 IP 繞過限流或偽造國家。可填逗號分隔的 `loopback`、`uniquelocal`、`linklocal`、IP 或 CIDR（例：`loopback,10.0.0.0/8`）；`none` 為全不信任；`all` 僅在 Collector 只能經由代理連到時使用。格式錯誤會拒絕啟動。若前面還有 Cloudflare 等 CDN，需把 CDN 的 IP 範圍一併加入，否則記錄到的會是 CDN 節點 IP。
+
+機器人過濾以 Collector **實際收到的 `User-Agent` Header** 判斷（payload 內的 `user_agent` 會被覆蓋）；空白 UA、爬蟲與 `curl`、`node`、`axios`、Postman 等 HTTP 工具都會被丟棄（仍回 204）。用 curl 手動測試寫入時請加 `-A "Mozilla/5.0"`。
+
+限流計數器每分鐘清除過期項目，且各自最多保留 `MGA_RATE_LIMIT_MAX_KEYS`（預設 100000）筆，超過時淘汰最舊的時間窗；`GET /health` 的 `rate_limit_keys` 可觀察目前筆數。
 
 對接公司真實 MSSQL API 時，將 `MGA_MSSQL_API_URL` 改為正式 URL，可不跑 mock-mssql-api。
 
@@ -293,7 +299,17 @@ pm2 save
 | Nginx 反代 | `https://ga.pmatch.com.tw` → `http://127.0.0.1:7080` |
 | 內部看報表 | `http://127.0.0.1:7808`（或 SSH tunnel） |
 
-Nginx 需轉發：`/sdk/tracker.js`、`/v1/collect`、`/v1/collect/beacon`。
+Nginx 需轉發：`/sdk/tracker.js`、`/v1/collect`、`/v1/collect/beacon`，並帶上來源 IP（Collector 預設只信任 loopback 來的 `X-Forwarded-For`）：
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:7080;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header Host $host;
+}
+```
+
+Nginx 若不在同一台主機，請把它的 IP 設進 `MGA_TRUST_PROXY`。
 
 ### 5. 正式頁 SDK 嵌入
 
@@ -338,7 +354,7 @@ Collect 驗證用的站點在 **SQLite**（`.env` 的 `MGA_DB_PATH`，預設 `da
 | `is_active` | `1` 才接受 Collect；`0` 為停用 |
 | `timezone` | 報表時區（IANA 名稱，例：`Asia/Taipei`、`UTC`）。日彙總（今日 PV、頁面/點擊 Top、訪客與留存）依此時區的日曆日切分；未設定時用 `MGA_DEFAULT_TIMEZONE`（預設 `Asia/Taipei`）。小時圖仍以 UTC 小時儲存、由 Dashboard 換算顯示 |
 
-操作前確認所有 MGA 服務使用的 `MGA_DB_PATH` 一致（Collector 啟動 log 會印 DB 路徑）。修改後無需重啟 Collector 即可生效；建議改完以正式頁或 curl 測 `POST /v1/collect`（204 / 401 / 403）。
+操作前確認所有 MGA 服務使用的 `MGA_DB_PATH` 一致（Collector 啟動 log 會印 DB 路徑）。修改後無需重啟 Collector 即可生效；建議改完以正式頁或 curl 測 `POST /v1/collect`（204 / 401 / 403；curl 需加 `-A "Mozilla/5.0"`，否則會被當成機器人略過）。
 
 #### 新增正式站（INSERT）
 

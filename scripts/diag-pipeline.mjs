@@ -148,6 +148,8 @@ if (!existsSync(sharedDist)) {
           headers: {
             'Content-Type': 'application/json',
             Origin: ORIGIN,
+            // Collector drops non-browser User-Agents (Node fetch sends "node") as bots.
+            'User-Agent': 'Mozilla/5.0 (mga diag-pipeline) Chrome/120.0',
           },
           body: JSON.stringify(payload),
         });

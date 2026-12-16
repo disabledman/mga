@@ -37,9 +37,27 @@ const BOT_PATTERNS = [
   /wget\//i,
   /python-requests/i,
   /go-http-client/i,
+  // HTTP libraries / tooling (real browsers never send these)
+  /^node$/i,
+  /undici/i,
+  /axios\//i,
+  /okhttp/i,
+  /^java\//i,
+  /libwww-perl/i,
+  /scrapy/i,
+  /httpclient/i,
+  /postmanruntime/i,
+  /chrome-lighthouse/i,
+  /puppeteer/i,
+  /playwright/i,
+  // Generic crawler markers: "xxxbot/1.2", "crawler", "spider"
+  /bot\/\d/i,
+  /crawler/i,
+  /spider/i,
 ];
 
+/** Missing or empty UA is treated as non-human: every browser sends one. */
 export function isBotUserAgent(userAgent: string | undefined): boolean {
-  if (!userAgent) return false;
+  if (!userAgent || !userAgent.trim()) return true;
   return BOT_PATTERNS.some((re) => re.test(userAgent));
 }

@@ -1,13 +1,13 @@
-import Fastify from 'fastify';
+import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import cors from '@fastify/cors';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  anonymizeIp,
   collectPayloadSchema,
+  createTrustProxy,
   enqueueEvents,
-  extractClientIp,
+  FixedWindowRateLimiter,
   getProcessingDepth,
   getQueueDepth,
   hostMatchesAllowed,
@@ -16,6 +16,7 @@ import {
   isBotUserAgent,
   openDb,
   parseAllowedHosts,
+  rateLimitIpKey,
   resolveCountryCode,
   normalizeTimeZone,
   resolveDbPath,
@@ -69,24 +70,34 @@ console.log(`Collector DB: ${DB_PATH}`);
 console.log(`Collector client_ip storage: ${IP_MODE}`);
 console.log(`Collector s_demo allowed_hosts: ${JSON.stringify(demoSite?.allowed_hosts ?? [])}`);
 
-const ipRateMap = new Map<string, { count: number; resetAt: number }>();
-const visitorRateMap = new Map<string, { count: number; resetAt: number }>();
-const IP_RATE_LIMIT = Number(process.env.MGA_RATE_LIMIT_IP ?? 120);
-const VISITOR_RATE_LIMIT = Number(process.env.MGA_RATE_LIMIT_VISITOR ?? 60);
-const RATE_WINDOW_MS = 60_000;
-
-function checkRate(map: Map<string, { count: number; resetAt: number }>, key: string, limit: number): boolean {
-  const now = Date.now();
-  let entry = map.get(key);
-  if (!entry || now > entry.resetAt) {
-    entry = { count: 0, resetAt: now + RATE_WINDOW_MS };
-    map.set(key, entry);
-  }
-  entry.count += 1;
-  return entry.count <= limit;
+// Reverse proxies whose X-Forwarded-For / geo headers are believed (default: loopback, i.e. Nginx
+// on the same host). Invalid MGA_TRUST_PROXY fails startup.
+let trustProxy: ReturnType<typeof createTrustProxy>;
+try {
+  trustProxy = createTrustProxy(process.env.MGA_TRUST_PROXY);
+} catch (err) {
+  console.error(`[collector] Refusing to start: ${(err as Error).message}`);
+  process.exit(1);
 }
+console.log(`Collector trusted proxies: ${trustProxy.description}`);
 
-const app = Fastify({ logger: true });
+function envInt(name: string, fallback: number): number {
+  const n = Number(process.env[name]);
+  return Number.isInteger(n) && n > 0 ? n : fallback;
+}
+const RATE_WINDOW_MS = 60_000;
+const RATE_MAX_KEYS = envInt('MGA_RATE_LIMIT_MAX_KEYS', 100_000);
+const ipLimiter = new FixedWindowRateLimiter(envInt('MGA_RATE_LIMIT_IP', 120), RATE_WINDOW_MS, RATE_MAX_KEYS);
+const visitorLimiter = new FixedWindowRateLimiter(
+  envInt('MGA_RATE_LIMIT_VISITOR', 60),
+  RATE_WINDOW_MS,
+  RATE_MAX_KEYS
+);
+ipLimiter.startSweeper();
+visitorLimiter.startSweeper();
+
+// request.ip honors X-Forwarded-For only for hops coming from a trusted proxy.
+const app = Fastify({ logger: true, trustProxy: (address: string) => trustProxy.trust(address) });
 
 await app.register(cors, {
   origin: true,
@@ -101,6 +112,7 @@ app.get('/health', async () => {
     db_path: DB_PATH,
     queue_depth: getQueueDepth(db),
     processing_depth: getProcessingDepth(db),
+    rate_limit_keys: { ip: ipLimiter.size, visitor: visitorLimiter.size },
     demo_allowed_hosts: allowed,
     demo_host_checks: {
       '192.168.10.7': hostMatchesAllowed('192.168.10.7', allowed),
@@ -136,7 +148,7 @@ app.get('/demo.html', async (_request, reply) => {
   }
 });
 
-app.post('/v1/collect', async (request, reply) => {
+async function handleCollect(request: FastifyRequest, reply: FastifyReply) {
   const parsed = collectPayloadSchema.safeParse(request.body);
   if (!parsed.success) {
     return reply.code(400).send({ error: 'invalid_payload', details: parsed.error.flatten() });
@@ -167,22 +179,31 @@ app.post('/v1/collect', async (request, reply) => {
     return reply.code(403).send({ error: 'origin_not_allowed', host, allowed_hosts: site.allowed_hosts });
   }
 
-  const rawIp = extractClientIp(request.headers, request.ip);
-  const clientIp = anonymizeIp(rawIp);
-  const rateIpKey = `${site_id}:ip:${clientIp ?? 'unknown'}`;
-  if (!checkRate(ipRateMap, rateIpKey, IP_RATE_LIMIT)) {
+  // Client IP as resolved by Fastify: X-Forwarded-For counts only via trusted proxies.
+  const rawIp = request.ip;
+  if (!ipLimiter.hit(`${site_id}:ip:${rateLimitIpKey(rawIp)}`)) {
     return reply.code(429).send({ error: 'rate_limited', scope: 'ip' });
   }
 
-  const countryCode = resolveCountryCode(request.headers);
+  // Bot filtering uses the UA the server actually received, not the one in the JSON payload.
+  const headerUa = request.headers['user-agent'];
+  if (isBotUserAgent(headerUa)) {
+    request.log.debug({ user_agent: headerUa }, 'collect dropped: bot user agent');
+    return reply.code(204).send();
+  }
+  const userAgent = (headerUa as string).slice(0, 512);
+
+  // Geo headers are set by the CDN/proxy; from a direct client they are spoofable.
+  const viaTrustedProxy = trustProxy.trust(request.socket.remoteAddress);
+  const countryCode = viaTrustedProxy ? resolveCountryCode(request.headers) : undefined;
   // The raw IP is only used in memory (above); what gets queued/stored follows MGA_IP_MODE.
   const storedIp = ipForStorage(rawIp, IP_MODE);
 
   const accepted = events.filter((e) => {
-    if (isBotUserAgent(e.user_agent)) return false;
-    const vKey = `${site_id}:vid:${e.visitor_id}`;
-    if (!checkRate(visitorRateMap, vKey, VISITOR_RATE_LIMIT)) return false;
-    return true;
+    if (isBotUserAgent(e.user_agent ?? userAgent)) return false;
+    // 'anonymous' is shared by every visitor without consent; the IP limit still applies.
+    if (e.visitor_id === 'anonymous') return true;
+    return visitorLimiter.hit(`${site_id}:vid:${e.visitor_id}`);
   });
 
   if (accepted.length === 0) {
@@ -193,7 +214,9 @@ app.post('/v1/collect', async (request, reply) => {
     ...e,
     tenant_id: site.tenant_id,
     site_id: site.site_id,
-    country: countryCode ?? e.country,
+    // Server-observed values override anything the client put in the payload.
+    user_agent: userAgent,
+    country: countryCode,
     client_ip: storedIp,
     _ingest: { received_at: new Date().toISOString() },
   }));
@@ -204,17 +227,12 @@ app.post('/v1/collect', async (request, reply) => {
     'collect accepted'
   );
   return reply.code(204).send();
-});
+}
 
-app.post('/v1/collect/beacon', async (request, reply) => {
-  const res = await app.inject({
-    method: 'POST',
-    url: '/v1/collect',
-    payload: request.body as object,
-    headers: request.headers,
-  });
-  return reply.code(res.statusCode).send(res.body || null);
-});
+app.post('/v1/collect', handleCollect);
+// Same handler (not app.inject): an injected request would come from 127.0.0.1, a trusted proxy,
+// so a client's forged X-Forwarded-For would be believed and the real peer address lost.
+app.post('/v1/collect/beacon', handleCollect);
 
 try {
   await app.listen({ port: PORT, host: '0.0.0.0' });

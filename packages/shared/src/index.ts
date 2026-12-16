@@ -9,3 +9,5 @@ export * from './time.js';
 export * from './aggregate.js';
 export * from './apikeys.js';
 export * from './secrets.js';
+export * from './proxy.js';
+export * from './ratelimit.js';

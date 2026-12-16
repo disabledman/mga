@@ -56,7 +56,8 @@ Authorization: Bearer <MGA_MSSQL_API_TOKEN>
 
 | 欄位 | 說明 |
 |------|------|
-| `country_code` | ISO 3166-1 alpha-2，由 Collector 從反向代理 Header 解析 |
+| `country_code` | ISO 3166-1 alpha-2，由 Collector 從**受信任反向代理**（`MGA_TRUST_PROXY`）的 Geo Header 解析；客戶端 payload 的 `country` 一律忽略 |
+| `user_agent` | Collector 實際收到的 `User-Agent` Header（截至 512 字元），覆蓋 payload 內的值 |
 | `client_ip` | 來訪者 IP，依 Collector 的 `MGA_IP_MODE`：預設為**匿名化** IP（IPv4 `/24`，如 `203.74.1.0`；IPv6 `/48`，如 `2001:db8:abcd::`）；`none` 時不送；`full` 時為完整 IP。客戶端 payload 自帶的 `client_ip` 一律被覆蓋 |
 
 Collector 支援的 Geo Header（優先順序）：`CF-IPCountry` → `X-Country-Code` → `X-Geo-Country`。無效值（如 `XX`、`T1`）會略過。
