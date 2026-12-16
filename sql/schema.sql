@@ -69,6 +69,9 @@ CREATE TABLE analytics.Sites (
     Name         NVARCHAR(128)  NOT NULL,
     WriteKey     NVARCHAR(64)   NOT NULL UNIQUE,
     AllowedHosts NVARCHAR(MAX)  NOT NULL,
-    IsActive     BIT            NOT NULL DEFAULT 1
+    IsActive     BIT            NOT NULL DEFAULT 1,
+    -- IANA time zone for daily stats (e.g. Asia/Taipei). MSSQL AT TIME ZONE expects Windows
+    -- names (e.g. 'Taipei Standard Time'); map IANA -> Windows if aggregating in SQL.
+    TimeZone     NVARCHAR(64)   NOT NULL DEFAULT 'Asia/Taipei'
 );
 GO

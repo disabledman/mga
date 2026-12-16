@@ -69,6 +69,8 @@ export interface SiteConfig {
   write_key: string;
   allowed_hosts: string[];
   is_active: boolean;
+  /** IANA time zone used for daily report buckets, e.g. Asia/Taipei. */
+  timezone: string;
 }
 
 export interface QueueRow {

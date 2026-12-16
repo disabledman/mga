@@ -5,3 +5,5 @@ export * from './db.js';
 export * from './bot.js';
 export * from './retention.js';
 export * from './dlq.js';
+export * from './time.js';
+export * from './aggregate.js';

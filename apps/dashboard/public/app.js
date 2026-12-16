@@ -31,12 +31,15 @@ function parseUtcDate(iso) {
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
-function formatTaipeiTime(isoUtc) {
+// Site time zone from the Query API (daily reports are bucketed by it).
+let siteTimeZone = 'Asia/Taipei';
+
+function formatSiteTime(isoUtc) {
   const d = parseUtcDate(isoUtc);
   if (!d) return String(isoUtc ?? '');
   return (
     new Intl.DateTimeFormat('zh-TW', {
-      timeZone: 'Asia/Taipei',
+      timeZone: siteTimeZone,
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',
@@ -44,7 +47,7 @@ function formatTaipeiTime(isoUtc) {
       minute: '2-digit',
       second: '2-digit',
       hour12: false,
-    }).format(d) + ' (UTC+8)'
+    }).format(d) + ' (' + siteTimeZone + ')'
   );
 }
 
@@ -52,7 +55,7 @@ function formatHourAxisLabel(statHour) {
   const d = parseUtcDate(statHour);
   if (!d) return String(statHour ?? '');
   return new Intl.DateTimeFormat('zh-TW', {
-    timeZone: 'Asia/Taipei',
+    timeZone: siteTimeZone,
     month: 'numeric',
     day: 'numeric',
     hour: '2-digit',
@@ -263,6 +266,10 @@ function drawHourly(hourly) {
 async function refresh() {
   try {
     const overview = await api('/overview?site_id=s_demo');
+    if (overview.timezone) siteTimeZone = overview.timezone;
+    document.querySelectorAll('.tz-name').forEach(function (el) {
+      el.textContent = siteTimeZone;
+    });
     renderOverview(overview);
 
     const visitors = await api('/visitors?site_id=s_demo');
@@ -276,7 +283,7 @@ async function refresh() {
 
     const recentRows = (overview.recent_events || []).map(function (r) {
       return {
-        event_time_utc: formatTaipeiTime(r.event_time_utc),
+        event_time_utc: formatSiteTime(r.event_time_utc),
         event_name: r.event_name,
         page_path: r.page_path,
         track_id: r.track_id,

@@ -1,8 +1,14 @@
 import Fastify from 'fastify';
 import {
+  countsAsClick,
+  getSiteTimeZone,
   initSchema,
+  isLegacyLinkPageView,
+  localDate,
   mssqlBatchRequestSchema,
   openDb,
+  resolveAggregateTrackId,
+  utcStatHour,
   withTransaction,
   type MssqlEventDto,
 } from '@mga/shared';
@@ -51,22 +57,36 @@ const upsertHourly = db.prepare(`
     custom_events = custom_events + @cu
 `);
 
-function statDate(iso: string): string {
-  return iso.slice(0, 10);
+// Site time zones rarely change; cache briefly so ingest doesn't hit analytics_sites per event.
+const TZ_CACHE_MS = 60_000;
+const tzCache = new Map<string, { tz: string; expiresAt: number }>();
+
+function siteTimeZone(siteId: string): string {
+  const now = Date.now();
+  const hit = tzCache.get(siteId);
+  if (hit && hit.expiresAt > now) return hit.tz;
+  const tz = getSiteTimeZone(db, siteId);
+  tzCache.set(siteId, { tz, expiresAt: now + TZ_CACHE_MS });
+  return tz;
 }
 
-function statHour(iso: string): string {
-  return iso.slice(0, 13) + ':00:00';
+/** Daily buckets use the site's local calendar date (GA-style property time zone). */
+function statDate(iso: string, siteId: string): string {
+  return localDate(iso, siteTimeZone(siteId));
 }
 
 function aggregateEvent(ev: MssqlEventDto): void {
-  const date = statDate(ev.event_time_utc);
-  const hour = statHour(ev.event_time_utc);
+  const date = statDate(ev.event_time_utc, ev.site_id);
+  // Hourly buckets stay in UTC; the dashboard converts them to local time for display.
+  const hour = utcStatHour(ev.event_time_utc);
+
+  // Older cached SDKs may still send outbound-link page_views; keep them in event_raw only.
+  const legacyLinkPv = isLegacyLinkPageView(ev.event_name, ev.properties_json);
 
   let pv = 0;
   let cl = 0;
   let cu = 0;
-  if (ev.event_name === 'page_view') pv = 1;
+  if (ev.event_name === 'page_view') pv = legacyLinkPv ? 0 : 1;
   else if (ev.event_name === 'click' || ev.event_name === 'outbound_click') cl = 1;
   else if (ev.event_name.startsWith('custom:')) cu = 1;
 
@@ -79,7 +99,7 @@ function aggregateEvent(ev: MssqlEventDto): void {
     cu,
   });
 
-  if (ev.event_name === 'page_view' && ev.page_path) {
+  if (ev.event_name === 'page_view' && ev.page_path && !legacyLinkPv) {
     upsertPageView.run({
       stat_date: date,
       tenant_id: ev.tenant_id,
@@ -88,31 +108,14 @@ function aggregateEvent(ev: MssqlEventDto): void {
     });
   }
 
-  const trackId = resolveTrackId(ev);
-  const countsAsClick =
-    ev.event_name === 'click' ||
-    ev.event_name === 'outbound_click' ||
-    ev.event_name.startsWith('custom:');
-  if (countsAsClick && trackId) {
+  const trackId = resolveAggregateTrackId(ev.track_id, ev.properties_json);
+  if (countsAsClick(ev.event_name) && trackId) {
     upsertClick.run({
       stat_date: date,
       tenant_id: ev.tenant_id,
       site_id: ev.site_id,
       track_id: trackId,
     });
-  }
-}
-
-function resolveTrackId(ev: MssqlEventDto): string | undefined {
-  if (ev.track_id) return ev.track_id;
-  if (!ev.properties_json) return undefined;
-  try {
-    const props = JSON.parse(ev.properties_json) as { track_id?: string; link_url?: string };
-    if (typeof props.track_id === 'string') return props.track_id;
-    if (typeof props.link_url === 'string') return `link:${props.link_url}`;
-    return undefined;
-  } catch {
-    return undefined;
   }
 }
 

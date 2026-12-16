@@ -1,11 +1,15 @@
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import {
+  addDays,
   getDlqCount,
   getProcessingDepth,
   getQueueDepth,
+  getSiteTimeZone,
   initSchema,
   listDlq,
+  localDate,
+  localDateRangeUtc,
   openDb,
   purgeExpiredEvents,
   replayDlq,
@@ -38,18 +42,23 @@ function requireAdmin(request: { headers: Record<string, unknown> }, reply: { co
 const VISITOR_FILTER = `visitor_id != 'anonymous' AND visitor_id != ''`;
 const E_VISITOR_FILTER = `e.visitor_id != 'anonymous' AND e.visitor_id != ''`;
 
-function addUtcDays(isoDate: string, days: number): string {
-  const d = new Date(isoDate + 'T00:00:00.000Z');
-  d.setUTCDate(d.getUTCDate() + days);
-  return d.toISOString().slice(0, 10);
+/** "Today" in the site's time zone (daily tables are bucketed by local date). */
+function siteToday(timeZone: string): string {
+  return localDate(new Date(), timeZone);
 }
 
-function parseReportDate(raw: string | undefined): string {
-  if (!raw) return new Date().toISOString().slice(0, 10);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+function parseReportDate(raw: string | undefined, timeZone: string): string {
+  if (!raw) return siteToday(timeZone);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw) || Number.isNaN(Date.parse(raw + 'T00:00:00Z'))) {
     throw new Error('invalid_date');
   }
   return raw;
+}
+
+/** First local date of an N-day window ending today (inclusive), e.g. days=7 → today-6. */
+function windowStart(timeZone: string, rawDays: string | undefined): string {
+  const days = Math.min(Math.max(Math.trunc(Number(rawDays ?? 7)) || 7, 1), 400);
+  return addDays(siteToday(timeZone), -(days - 1));
 }
 
 app.get('/health', async () => ({
@@ -62,7 +71,8 @@ app.get('/health', async () => ({
 app.get('/v1/reports/overview', async (request) => {
   const tenantId = requireTenant(request);
   const { site_id = 's_demo' } = request.query as { site_id?: string };
-  const today = new Date().toISOString().slice(0, 10);
+  const timeZone = getSiteTimeZone(db, site_id);
+  const today = siteToday(timeZone);
 
   const pvRow = db
     .prepare(
@@ -91,6 +101,7 @@ app.get('/v1/reports/overview', async (request) => {
   return {
     tenant_id: tenantId,
     site_id,
+    timezone: timeZone,
     date: today,
     page_views_today: pvRow.total,
     clicks_today: clickRow.total,
@@ -102,9 +113,9 @@ app.get('/v1/reports/overview', async (request) => {
 
 app.get('/v1/reports/pages', async (request) => {
   const tenantId = requireTenant(request);
-  const { site_id = 's_demo', days = '7' } = request.query as { site_id?: string; days?: string };
-  const since = new Date();
-  since.setDate(since.getDate() - Number(days));
+  const { site_id = 's_demo', days } = request.query as { site_id?: string; days?: string };
+  const timeZone = getSiteTimeZone(db, site_id);
+  const since = windowStart(timeZone, days);
 
   const rows = db
     .prepare(
@@ -115,16 +126,16 @@ app.get('/v1/reports/pages', async (request) => {
        ORDER BY views DESC
        LIMIT 50`
     )
-    .all(tenantId, site_id, since.toISOString().slice(0, 10));
+    .all(tenantId, site_id, since);
 
-  return { tenant_id: tenantId, site_id, pages: rows };
+  return { tenant_id: tenantId, site_id, timezone: timeZone, since, pages: rows };
 });
 
 app.get('/v1/reports/clicks', async (request) => {
   const tenantId = requireTenant(request);
-  const { site_id = 's_demo', days = '7' } = request.query as { site_id?: string; days?: string };
-  const since = new Date();
-  since.setDate(since.getDate() - Number(days));
+  const { site_id = 's_demo', days } = request.query as { site_id?: string; days?: string };
+  const timeZone = getSiteTimeZone(db, site_id);
+  const since = windowStart(timeZone, days);
 
   const rows = db
     .prepare(
@@ -135,9 +146,9 @@ app.get('/v1/reports/clicks', async (request) => {
        ORDER BY clicks DESC
        LIMIT 50`
     )
-    .all(tenantId, site_id, since.toISOString().slice(0, 10));
+    .all(tenantId, site_id, since);
 
-  return { tenant_id: tenantId, site_id, clicks: rows };
+  return { tenant_id: tenantId, site_id, timezone: timeZone, since, clicks: rows };
 });
 
 app.get('/v1/reports/hourly', async (request) => {
@@ -164,58 +175,64 @@ app.get('/v1/reports/visitors', async (request, reply) => {
     date?: string;
   };
 
+  const timeZone = getSiteTimeZone(db, site_id);
   let reportDate: string;
   try {
-    reportDate = parseReportDate(dateParam);
+    reportDate = parseReportDate(dateParam, timeZone);
   } catch {
     return reply.code(400).send({ error: 'invalid_date' });
   }
 
-  const cohortDate = addUtcDays(reportDate, -7);
-  const returnWindowStart = addUtcDays(reportDate, -6);
+  // All windows are local calendar days converted to half-open UTC ranges [start, end),
+  // so event_time_utc comparisons can use idx_event_raw_site_time.
+  const cohortDate = addDays(reportDate, -7);
+  const day = localDateRangeUtc(reportDate, reportDate, timeZone);
+  const cohortDay = localDateRangeUtc(cohortDate, cohortDate, timeZone);
+  const returnWindow = localDateRangeUtc(addDays(reportDate, -6), reportDate, timeZone);
 
   const uniqueRow = db
     .prepare(
       `SELECT COUNT(DISTINCT visitor_id) AS c FROM event_raw
        WHERE tenant_id = ? AND site_id = ? AND ${VISITOR_FILTER}
-         AND substr(event_time_utc, 1, 10) = ?`
+         AND event_time_utc >= ? AND event_time_utc < ?`
     )
-    .get(tenantId, site_id, reportDate) as { c: number };
+    .get(tenantId, site_id, day.start, day.end) as { c: number };
 
+  // New = active today and never seen before today's local midnight.
   const newRow = db
     .prepare(
       `SELECT COUNT(*) AS c FROM (
-         SELECT visitor_id, MIN(substr(event_time_utc, 1, 10)) AS first_date
+         SELECT visitor_id, MIN(event_time_utc) AS first_seen
          FROM event_raw
          WHERE tenant_id = ? AND site_id = ? AND ${VISITOR_FILTER}
+           AND event_time_utc < ?
          GROUP BY visitor_id
-       ) WHERE first_date = ?`
+       ) WHERE first_seen >= ?`
     )
-    .get(tenantId, site_id, reportDate) as { c: number };
+    .get(tenantId, site_id, day.end, day.start) as { c: number };
 
+  // Returning = active today and already seen before today's local midnight.
   const returningRow = db
     .prepare(
       `SELECT COUNT(DISTINCT e.visitor_id) AS c
        FROM event_raw e
-       INNER JOIN (
-         SELECT visitor_id, MIN(substr(event_time_utc, 1, 10)) AS first_date
-         FROM event_raw
-         WHERE tenant_id = ? AND site_id = ? AND ${VISITOR_FILTER}
-         GROUP BY visitor_id
-       ) fs ON fs.visitor_id = e.visitor_id
        WHERE e.tenant_id = ? AND e.site_id = ? AND ${E_VISITOR_FILTER}
-         AND substr(e.event_time_utc, 1, 10) = ?
-         AND fs.first_date < ?`
+         AND e.event_time_utc >= ? AND e.event_time_utc < ?
+         AND EXISTS (
+           SELECT 1 FROM event_raw p
+           WHERE p.tenant_id = e.tenant_id AND p.site_id = e.site_id
+             AND p.visitor_id = e.visitor_id AND p.event_time_utc < ?
+         )`
     )
-    .get(tenantId, site_id, tenantId, site_id, reportDate, reportDate) as { c: number };
+    .get(tenantId, site_id, day.start, day.end, day.start) as { c: number };
 
   const cohortRow = db
     .prepare(
       `SELECT COUNT(DISTINCT visitor_id) AS c FROM event_raw
        WHERE tenant_id = ? AND site_id = ? AND ${VISITOR_FILTER}
-         AND substr(event_time_utc, 1, 10) = ?`
+         AND event_time_utc >= ? AND event_time_utc < ?`
     )
-    .get(tenantId, site_id, cohortDate) as { c: number };
+    .get(tenantId, site_id, cohortDay.start, cohortDay.end) as { c: number };
 
   const retainedRow = db
     .prepare(
@@ -224,16 +241,22 @@ app.get('/v1/reports/visitors', async (request, reply) => {
          SELECT DISTINCT visitor_id
          FROM event_raw
          WHERE tenant_id = ? AND site_id = ? AND ${VISITOR_FILTER}
-           AND substr(event_time_utc, 1, 10) = ?
+           AND event_time_utc >= ? AND event_time_utc < ?
        ) c
        INNER JOIN event_raw e ON e.visitor_id = c.visitor_id
          AND e.tenant_id = ? AND e.site_id = ? AND ${E_VISITOR_FILTER}
-         AND substr(e.event_time_utc, 1, 10) >= ?
-         AND substr(e.event_time_utc, 1, 10) <= ?`
+         AND e.event_time_utc >= ? AND e.event_time_utc < ?`
     )
-    .get(tenantId, site_id, cohortDate, tenantId, site_id, returnWindowStart, reportDate) as {
-    c: number;
-  };
+    .get(
+      tenantId,
+      site_id,
+      cohortDay.start,
+      cohortDay.end,
+      tenantId,
+      site_id,
+      returnWindow.start,
+      returnWindow.end
+    ) as { c: number };
 
   const cohortSize = cohortRow.c;
   const retentionReturned = retainedRow.c;
@@ -243,6 +266,7 @@ app.get('/v1/reports/visitors', async (request, reply) => {
   return {
     tenant_id: tenantId,
     site_id,
+    timezone: timeZone,
     date: reportDate,
     unique_visitors: uniqueRow.c,
     new_visitors: newRow.c,

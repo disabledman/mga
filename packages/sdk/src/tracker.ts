@@ -43,7 +43,8 @@ interface QueuedEvent {
 
 const COOKIE_VISITOR = '_mga_vid';
 const COOKIE_SESSION = '_mga_sid';
-const SESSION_MS = 30 * 60 * 1000;
+/** GA-style inactivity timeout: the session cookie expires after 30 min without events. */
+const SESSION_TIMEOUT_SEC = 30 * 60;
 const QUEUE_MAX = 20;
 const FLUSH_MS = 5000;
 
@@ -52,7 +53,6 @@ let consent: ConsentState = 'pending';
 let queue: QueuedEvent[] = [];
 let pendingBuffer: QueuedEvent[] = [];
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
-let sessionExpiry = 0;
 let lastClickKey = '';
 let lastClickAt = 0;
 let initialized = false;
@@ -63,6 +63,7 @@ let identifiedUserId: string | null = null;
 let lastPageViewPath = '';
 let lastPageViewAt = 0;
 let spaNavTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingNavKind: 'push' | 'replace' | null = null;
 
 function uuid(): string {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) {
@@ -80,8 +81,8 @@ function readCookie(name: string): string | null {
   return match ? decodeURIComponent(match[1]) : null;
 }
 
-function writeCookie(name: string, value: string, days: number): void {
-  const maxAge = days * 86400;
+function writeCookie(name: string, value: string, maxAgeSec: number): void {
+  const maxAge = Math.floor(maxAgeSec);
   document.cookie = `${name}=${encodeURIComponent(value)}; path=/; max-age=${maxAge}; SameSite=Lax`;
 }
 
@@ -95,22 +96,20 @@ function getVisitorId(): string {
   let vid = readCookie(COOKIE_VISITOR);
   if (!vid) {
     vid = hashId();
-    writeCookie(COOKIE_VISITOR, vid, 365);
+    writeCookie(COOKIE_VISITOR, vid, 365 * 86400);
   }
   return vid;
 }
 
+/**
+ * The cookie itself carries the inactivity timeout (max-age = 30 min, renewed on every event),
+ * so the session survives full page loads and is shared across tabs; once the cookie expires
+ * the next event starts a new session.
+ */
 function getSessionId(): string {
-  const now = Date.now();
   let sid = readCookie(COOKIE_SESSION);
-  if (!sid || now > sessionExpiry) {
-    sid = hashId();
-    sessionExpiry = now + SESSION_MS;
-    writeCookie(COOKIE_SESSION, sid, 1);
-  } else {
-    sessionExpiry = now + SESSION_MS;
-    writeCookie(COOKIE_SESSION, sid, 1);
-  }
+  if (!sid) sid = hashId();
+  writeCookie(COOKIE_SESSION, sid, SESSION_TIMEOUT_SEC);
   return sid;
 }
 
@@ -313,30 +312,6 @@ function resolveLinkPagePath(link: HTMLAnchorElement): string {
   }
 }
 
-function isSameOriginLink(link: HTMLAnchorElement): boolean {
-  try {
-    return new URL(link.href, location.href).origin === location.origin;
-  } catch {
-    return true;
-  }
-}
-
-function trackLinkPageView(link: HTMLAnchorElement, trackId?: string): void {
-  // Same-origin: PV is counted once on destination page load (trackPage).
-  // Sending page_view here too would double-count after navigation.
-  if (isSameOriginLink(link)) return;
-
-  const hold = Boolean(config?.consentRequired && consent === 'pending');
-  const ev = buildEvent('page_view', {
-    link_click: true,
-    link_url: link.href,
-    ...(trackId ? { track_id: trackId } : {}),
-  });
-  if (!ev) return;
-  ev.page_path = resolveLinkPagePath(link);
-  enqueue(ev, hold);
-}
-
 function trackClick(el: Element): void {
   if (el.closest('.no-track')) return;
   const target = el as HTMLElement;
@@ -362,8 +337,8 @@ function trackClick(el: Element): void {
 
   const hold = Boolean(config?.consentRequired && consent === 'pending');
 
-  if (link?.href) trackLinkPageView(link, effectiveTrackId);
-
+  // Link clicks never emit page_view here: same-origin destinations count their own PV on load,
+  // and outbound destinations are recorded as outbound_click (not as a PV of an external URL).
   if (config?.autoTrack?.outboundLinks && link?.href) {
     try {
       const dest = new URL(link.href, location.href);
@@ -398,27 +373,47 @@ function onDocumentClick(e: MouseEvent): void {
   if (el) trackClick(el);
 }
 
+/**
+ * Decide whether a history change is a new page:
+ * - pushState / popstate: the path or query changed (GA4 "page changes based on browser history").
+ * - replaceState only: the pathname changed. Routers call replaceState for state, scroll
+ *   restoration and filter/query updates; those are not new page views.
+ * Hash-only changes never count.
+ */
+function isNewSpaPage(kind: 'push' | 'replace'): boolean {
+  if (!lastPageViewPath) return true;
+  const current = location.pathname + location.search;
+  if (current === lastPageViewPath) return false;
+  if (kind === 'push') return true;
+  const lastPathname = lastPageViewPath.split('?')[0];
+  return location.pathname !== lastPathname;
+}
+
 function hookSpa(): void {
   const origPush = history.pushState.bind(history);
   const origReplace = history.replaceState.bind(history);
 
-  const onNav = (): void => {
+  const onNav = (kind: 'push' | 'replace'): void => {
+    // Debounce redirects (push then replace): the strongest kind seen in the burst wins.
+    pendingNavKind = pendingNavKind === 'push' || kind === 'push' ? 'push' : 'replace';
     if (spaNavTimer) clearTimeout(spaNavTimer);
     spaNavTimer = setTimeout(() => {
+      const navKind = pendingNavKind ?? 'replace';
       spaNavTimer = null;
-      trackPage({ spa: true });
+      pendingNavKind = null;
+      if (isNewSpaPage(navKind)) trackPage({ spa: true });
     }, 300);
   };
 
   history.pushState = (...args) => {
     origPush(...args);
-    onNav();
+    onNav('push');
   };
   history.replaceState = (...args) => {
     origReplace(...args);
-    onNav();
+    onNav('replace');
   };
-  window.addEventListener('popstate', onNav);
+  window.addEventListener('popstate', () => onNav('push'));
 }
 
 function processCommand(args: Command): void {

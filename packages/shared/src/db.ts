@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { DEFAULT_TIMEZONE, normalizeTimeZone } from './time.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -104,6 +105,15 @@ function migrateEventRawColumns(db: MgaDatabase): void {
   }
 }
 
+function migrateSiteColumns(db: MgaDatabase): void {
+  const columns = db.prepare(`PRAGMA table_info(analytics_sites)`).all() as { name: string }[];
+  if (!columns.some((c) => c.name === 'timezone')) {
+    db.exec(`ALTER TABLE analytics_sites ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC'`);
+    // Existing sites get the deployment default (MGA_DEFAULT_TIMEZONE, else Asia/Taipei).
+    db.prepare(`UPDATE analytics_sites SET timezone = ?`).run(DEFAULT_TIMEZONE);
+  }
+}
+
 export function initSchema(db: MgaDatabase): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS event_queue (
@@ -129,7 +139,8 @@ export function initSchema(db: MgaDatabase): void {
       name TEXT NOT NULL,
       write_key TEXT NOT NULL UNIQUE,
       allowed_hosts TEXT NOT NULL,
-      is_active INTEGER NOT NULL DEFAULT 1
+      is_active INTEGER NOT NULL DEFAULT 1,
+      timezone TEXT NOT NULL DEFAULT 'UTC'
     );
 
     CREATE TABLE IF NOT EXISTS event_raw (
@@ -189,18 +200,20 @@ export function initSchema(db: MgaDatabase): void {
   `);
 
   migrateEventRawColumns(db);
+  migrateSiteColumns(db);
 
   const count = db.prepare('SELECT COUNT(*) AS c FROM analytics_sites').get() as { c: number };
   if (count.c === 0) {
     db.prepare(`
-      INSERT INTO analytics_sites (site_id, tenant_id, name, write_key, allowed_hosts, is_active)
-      VALUES (?, ?, ?, ?, ?, 1)
+      INSERT INTO analytics_sites (site_id, tenant_id, name, write_key, allowed_hosts, is_active, timezone)
+      VALUES (?, ?, ?, ?, ?, 1, ?)
     `).run(
       's_demo',
       't_demo',
       'Demo Site',
       'wk_demo_change_in_production',
-      JSON.stringify(['localhost', '127.0.0.1', '*.localhost', '192.168.*', '10.*'])
+      JSON.stringify(['localhost', '127.0.0.1', '*.localhost', '192.168.*', '10.*']),
+      DEFAULT_TIMEZONE
     );
   }
 }
@@ -278,6 +291,14 @@ export function failQueueIds(db: MgaDatabase, ids: number[], error: string, maxA
       }
     }
   });
+}
+
+/** IANA time zone of a site (falls back to the deployment default). */
+export function getSiteTimeZone(db: MgaDatabase, siteId: string): string {
+  const row = db.prepare(`SELECT timezone FROM analytics_sites WHERE site_id = ?`).get(siteId) as
+    | { timezone: string }
+    | undefined;
+  return normalizeTimeZone(row?.timezone);
 }
 
 export function getQueueDepth(db: MgaDatabase): number {

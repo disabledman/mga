@@ -16,6 +16,7 @@ import {
   openDb,
   parseAllowedHosts,
   resolveCountryCode,
+  normalizeTimeZone,
   resolveDbPath,
   type SiteConfig,
 } from '@mga/shared';
@@ -32,7 +33,7 @@ const db = openDb();
 initSchema(db);
 
 const siteStmt = db.prepare(`
-  SELECT site_id, tenant_id, name, write_key, allowed_hosts, is_active
+  SELECT site_id, tenant_id, name, write_key, allowed_hosts, is_active, timezone
   FROM analytics_sites WHERE site_id = ? AND is_active = 1
 `);
 
@@ -45,6 +46,7 @@ function loadSite(siteId: string): SiteConfig | null {
         write_key: string;
         allowed_hosts: string;
         is_active: number;
+        timezone: string;
       }
     | undefined;
   if (!row) return null;
@@ -55,6 +57,7 @@ function loadSite(siteId: string): SiteConfig | null {
     write_key: row.write_key,
     allowed_hosts: parseAllowedHosts(row.allowed_hosts),
     is_active: Boolean(row.is_active),
+    timezone: normalizeTimeZone(row.timezone),
   };
 }
 

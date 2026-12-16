@@ -1,0 +1,144 @@
+import { withTransaction, type MgaDatabase } from './db.js';
+import { localDate, normalizeTimeZone } from './time.js';
+
+/** Track id used for daily_clicks: explicit track_id, else properties.track_id, else link:<url>. */
+export function resolveAggregateTrackId(
+  trackId: string | null | undefined,
+  propertiesJson: string | null | undefined
+): string | undefined {
+  if (trackId) return trackId;
+  if (!propertiesJson) return undefined;
+  try {
+    const props = JSON.parse(propertiesJson) as { track_id?: unknown; link_url?: unknown };
+    if (typeof props.track_id === 'string') return props.track_id;
+    if (typeof props.link_url === 'string') return `link:${props.link_url}`;
+  } catch {
+    /* malformed properties */
+  }
+  return undefined;
+}
+
+/** UTC hour bucket, e.g. 2026-12-16T03:00:00 (dashboard converts to local time). */
+export function utcStatHour(isoUtc: string): string {
+  return isoUtc.slice(0, 13) + ':00:00';
+}
+
+export function countsAsClick(eventName: string): boolean {
+  return eventName === 'click' || eventName === 'outbound_click' || eventName.startsWith('custom:');
+}
+
+/**
+ * Legacy SDK versions sent a page_view for outbound link clicks (page_path = external URL).
+ * Those are not real page views and are excluded from daily_page_views.
+ */
+export function isLegacyLinkPageView(eventName: string, propertiesJson: string | null | undefined): boolean {
+  if (eventName !== 'page_view' || !propertiesJson) return false;
+  try {
+    return (JSON.parse(propertiesJson) as { link_click?: unknown }).link_click === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Rebuild daily_page_views, daily_clicks (site-local dates) and hourly_site_stats (UTC hours)
+ * from event_raw.
+ * Run after changing a site's timezone or upgrading from UTC-bucketed daily stats.
+ */
+export function rebuildDailyAggregates(db: MgaDatabase): {
+  events: number;
+  page_view_rows: number;
+  click_rows: number;
+  hourly_rows: number;
+  skipped_link_page_views: number;
+} {
+  const sites = db.prepare(`SELECT site_id, timezone FROM analytics_sites`).all() as {
+    site_id: string;
+    timezone: string;
+  }[];
+  const tzBySite = new Map(sites.map((s) => [s.site_id, normalizeTimeZone(s.timezone)]));
+
+  const pv = new Map<string, number>();
+  const clicks = new Map<string, number>();
+  const hourly = new Map<string, { pv: number; cl: number; cu: number }>();
+  let events = 0;
+  let skipped = 0;
+
+  const rows = db
+    .prepare(
+      `SELECT tenant_id, site_id, event_name, event_time_utc, page_path, track_id, properties_json
+       FROM event_raw`
+    )
+    .all() as {
+    tenant_id: string;
+    site_id: string;
+    event_name: string;
+    event_time_utc: string;
+    page_path: string | null;
+    track_id: string | null;
+    properties_json: string | null;
+  }[];
+
+  for (const r of rows) {
+    events += 1;
+    const date = localDate(r.event_time_utc, tzBySite.get(r.site_id) ?? normalizeTimeZone(undefined));
+    const legacyLinkPv = isLegacyLinkPageView(r.event_name, r.properties_json);
+    if (legacyLinkPv) skipped += 1;
+    if (r.event_name === 'page_view' && r.page_path && !legacyLinkPv) {
+      const key = JSON.stringify([date, r.tenant_id, r.site_id, r.page_path]);
+      pv.set(key, (pv.get(key) ?? 0) + 1);
+    }
+
+    const hourKey = JSON.stringify([utcStatHour(r.event_time_utc), r.tenant_id, r.site_id]);
+    const h = hourly.get(hourKey) ?? { pv: 0, cl: 0, cu: 0 };
+    if (r.event_name === 'page_view') {
+      if (!legacyLinkPv) h.pv += 1;
+    } else if (r.event_name === 'click' || r.event_name === 'outbound_click') h.cl += 1;
+    else if (r.event_name.startsWith('custom:')) h.cu += 1;
+    hourly.set(hourKey, h);
+
+    const trackId = resolveAggregateTrackId(r.track_id, r.properties_json);
+    if (countsAsClick(r.event_name) && trackId) {
+      const key = JSON.stringify([date, r.tenant_id, r.site_id, trackId]);
+      clicks.set(key, (clicks.get(key) ?? 0) + 1);
+    }
+  }
+
+  const insertPv = db.prepare(
+    `INSERT INTO daily_page_views (stat_date, tenant_id, site_id, page_path, view_count) VALUES (?, ?, ?, ?, ?)`
+  );
+  const insertClick = db.prepare(
+    `INSERT INTO daily_clicks (stat_date, tenant_id, site_id, track_id, click_count) VALUES (?, ?, ?, ?, ?)`
+  );
+
+  const insertHourly = db.prepare(
+    `INSERT INTO hourly_site_stats (stat_hour, tenant_id, site_id, page_views, clicks, custom_events)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  );
+
+  withTransaction(db, () => {
+    db.exec(`DELETE FROM daily_page_views`);
+    db.exec(`DELETE FROM daily_clicks`);
+    db.exec(`DELETE FROM hourly_site_stats`);
+    for (const [key, h] of hourly) {
+      const [hr, t, s] = JSON.parse(key) as string[];
+      insertHourly.run(hr, t, s, h.pv, h.cl, h.cu);
+    }
+    for (const [key, n] of pv) {
+      const [d, t, s, p] = JSON.parse(key) as string[];
+      insertPv.run(d, t, s, p, n);
+    }
+    for (const [key, n] of clicks) {
+      const [d, t, s, id] = JSON.parse(key) as string[];
+      insertClick.run(d, t, s, id, n);
+    }
+  });
+
+  return {
+    events,
+    page_view_rows: pv.size,
+    click_rows: clicks.size,
+    hourly_rows: hourly.size,
+    skipped_link_page_views: skipped,
+  };
+}

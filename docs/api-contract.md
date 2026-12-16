@@ -80,6 +80,12 @@ GDPR：匿名化或刪除該 visitor 所有 `EventRaw`。
 
 觸發日彙總；本專案 Mock API 於寫入時即時更新彙總表。
 
+彙總時間規則（真實 API 需比照實作）：
+
+- `DailyPageViews` / `DailyClicks` 的 `StatDate` 為**站點時區**（`analytics.Sites.TimeZone`）的當地日期，不是 UTC 日期。
+- `HourlySiteStats.StatHour` 為 **UTC** 整點。
+- `page_view` 且 `properties_json.link_click = true` 為舊版 SDK 的外連點擊，只寫入 `EventRaw`，**不計入** PV 彙總。
+
 ## 資料表
 
 見 [sql/schema.sql](../sql/schema.sql)。

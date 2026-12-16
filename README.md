@@ -320,20 +320,22 @@ Collect 驗證用的站點在 **SQLite**（`.env` 的 `MGA_DB_PATH`，預設 `da
 | `write_key` | 對應前端 `writeKey`，**全表唯一**，8–64 字元 |
 | `allowed_hosts` | JSON 字串陣列，例：`["pmatch.com.tw","www.pmatch.com.tw"]` |
 | `is_active` | `1` 才接受 Collect；`0` 為停用 |
+| `timezone` | 報表時區（IANA 名稱，例：`Asia/Taipei`、`UTC`）。日彙總（今日 PV、頁面/點擊 Top、訪客與留存）依此時區的日曆日切分；未設定時用 `MGA_DEFAULT_TIMEZONE`（預設 `Asia/Taipei`）。小時圖仍以 UTC 小時儲存、由 Dashboard 換算顯示 |
 
 操作前確認所有 MGA 服務使用的 `MGA_DB_PATH` 一致（Collector 啟動 log 會印 DB 路徑）。修改後無需重啟 Collector 即可生效；建議改完以正式頁或 curl 測 `POST /v1/collect`（204 / 401 / 403）。
 
 #### 新增正式站（INSERT）
 
 ```sql
-INSERT INTO analytics_sites (site_id, tenant_id, name, write_key, allowed_hosts, is_active)
+INSERT INTO analytics_sites (site_id, tenant_id, name, write_key, allowed_hosts, is_active, timezone)
 VALUES (
   's_prod',
   't_prod',
   'Pmatch 正式',
   'wk_你的正式金鑰',
   '["pmatch.com.tw","www.pmatch.com.tw"]',
-  1
+  1,
+  'Asia/Taipei'
 );
 ```
 
@@ -456,6 +458,7 @@ npm run db:init
 | `npm run db:reset` | **全部清空**後重建 DB（開發/測試用） |
 | `npm run db:init` | 僅初始化或修補 schema / `allowed_hosts`（**不刪**既有事件） |
 | `npm run maintenance:purge` | 依保留天數刪除**過期** `event_raw`（非全清） |
+| `npm run db:rebuild-aggregates` | 由 `event_raw` 重算日彙總（依站點時區）與小時彙總；**修改站點 `timezone` 後**或從舊版（UTC 日彙總）升級後執行一次。需先停服務 |
 
 若已對接**公司真實 MSSQL API**，本機 `db:reset` 只清 SQLite；遠端 `analytics.EventRaw` 與彙總表需依公司維運流程另行處理。
 
