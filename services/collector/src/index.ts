@@ -4,7 +4,9 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  clockSkewMs,
   collectPayloadSchema,
+  correctEventTime,
   createTrustProxy,
   enqueueEvents,
   FixedWindowRateLimiter,
@@ -164,7 +166,8 @@ async function handleCollect(request: FastifyRequest, reply: FastifyReply) {
     return reply.code(400).send({ error: 'invalid_payload', details: parsed.error.flatten() });
   }
 
-  const { site_id, write_key, events } = parsed.data;
+  const receivedAtMs = Date.now();
+  const { site_id, write_key, events, sent_at } = parsed.data;
   const site = loadSite(site_id);
   if (!site || site.write_key !== write_key) {
     return reply.code(401).send({ error: 'unauthorized' });
@@ -209,17 +212,28 @@ async function handleCollect(request: FastifyRequest, reply: FastifyReply) {
   // The raw IP is only used in memory (above); what gets queued/stored follows MGA_IP_MODE.
   const storedIp = ipForStorage(rawIp, IP_MODE);
 
-  const accepted = events.filter((e) => {
-    if (isBotUserAgent(e.user_agent ?? userAgent)) return false;
+  // Event time: client timestamp corrected by this request's clock skew (see eventtime.ts).
+  const skewMs = clockSkewMs(sent_at, receivedAtMs);
+  let tooOld = 0;
+  const accepted: (typeof events[number] & { timestamp: string })[] = [];
+  for (const e of events) {
+    if (isBotUserAgent(e.user_agent ?? userAgent)) continue;
+    const timestamp = correctEventTime(e.timestamp, skewMs, receivedAtMs);
+    if (!timestamp) {
+      tooOld += 1;
+      continue;
+    }
     // 'anonymous' is shared by every visitor without consent; the IP limit still applies.
-    if (e.visitor_id === 'anonymous') return true;
-    return visitorLimiter.hit(`${site_id}:vid:${e.visitor_id}`);
-  });
+    if (e.visitor_id !== 'anonymous' && !visitorLimiter.hit(`${site_id}:vid:${e.visitor_id}`)) continue;
+    accepted.push({ ...e, timestamp });
+  }
+  if (tooOld) request.log.info({ site_id, too_old: tooOld, skew_ms: skewMs }, 'collect dropped stale events');
 
   if (accepted.length === 0) {
     return reply.code(204).send();
   }
 
+  const receivedAtIso = new Date(receivedAtMs).toISOString();
   const enriched = accepted.map((e) => ({
     ...e,
     tenant_id: site.tenant_id,
@@ -228,7 +242,7 @@ async function handleCollect(request: FastifyRequest, reply: FastifyReply) {
     user_agent: userAgent,
     country: countryCode,
     client_ip: storedIp,
-    _ingest: { received_at: new Date().toISOString() },
+    _ingest: { received_at: receivedAtIso, clock_skew_ms: skewMs },
   }));
 
   await enqueueEvents(db, enriched);

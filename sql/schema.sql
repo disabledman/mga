@@ -10,8 +10,8 @@ CREATE TABLE analytics.EventRaw (
     SiteId           NVARCHAR(32)     NOT NULL,
     EventName        NVARCHAR(64)     NOT NULL,
     EventTimeUtc     DATETIME2(3)     NOT NULL,
-    SessionId        CHAR(64)         NOT NULL,
-    VisitorId        CHAR(64)         NOT NULL,
+    SessionId        VARCHAR(64)      NOT NULL,
+    VisitorId        VARCHAR(64)      NOT NULL,
     PageUrl          NVARCHAR(2048)   NULL,
     PagePath         NVARCHAR(2048)   NULL,
     Referrer         NVARCHAR(2048)   NULL,
@@ -32,13 +32,25 @@ CREATE INDEX IX_EventRaw_TenantSiteTime
     ON analytics.EventRaw (TenantId, SiteId, EventTimeUtc DESC);
 GO
 
+-- PagePath can be up to 2048 chars (4096 bytes), far over the 900-byte clustered key limit, so
+-- the key uses a SHA-256 of the path instead. PagePathHash is computed and persisted by SQL
+-- Server itself: writers only insert PagePath. Key size: 3 + 64 + 64 + 32 = 163 bytes.
+-- Upsert by matching the hash so the PK index is used, e.g.
+--   MERGE analytics.DailyPageViews AS t
+--   USING (SELECT @StatDate, @TenantId, @SiteId, @PagePath) AS s (StatDate, TenantId, SiteId, PagePath)
+--   ON t.StatDate = s.StatDate AND t.TenantId = s.TenantId AND t.SiteId = s.SiteId
+--      AND t.PagePathHash = CAST(HASHBYTES('SHA2_256', s.PagePath) AS BINARY(32))
+--   WHEN MATCHED THEN UPDATE SET ViewCount = t.ViewCount + 1
+--   WHEN NOT MATCHED THEN INSERT (StatDate, TenantId, SiteId, PagePath, ViewCount)
+--        VALUES (s.StatDate, s.TenantId, s.SiteId, s.PagePath, 1);
 CREATE TABLE analytics.DailyPageViews (
     StatDate     DATE           NOT NULL,
     TenantId     NVARCHAR(32)   NOT NULL,
     SiteId       NVARCHAR(32)   NOT NULL,
     PagePath     NVARCHAR(2048) NOT NULL,
+    PagePathHash AS CAST(HASHBYTES('SHA2_256', PagePath) AS BINARY(32)) PERSISTED NOT NULL,
     ViewCount    BIGINT         NOT NULL DEFAULT 0,
-    CONSTRAINT PK_DailyPageViews PRIMARY KEY (StatDate, TenantId, SiteId, PagePath)
+    CONSTRAINT PK_DailyPageViews PRIMARY KEY (StatDate, TenantId, SiteId, PagePathHash)
 );
 GO
 
@@ -46,7 +58,7 @@ CREATE TABLE analytics.DailyClicks (
     StatDate     DATE           NOT NULL,
     TenantId     NVARCHAR(32)   NOT NULL,
     SiteId       NVARCHAR(32)   NOT NULL,
-    TrackId      NVARCHAR(128)  NOT NULL,
+    TrackId      NVARCHAR(128)  NOT NULL,  -- key size 3 + 64 + 64 + 256 = 387 bytes (< 900)
     ClickCount   BIGINT         NOT NULL DEFAULT 0,
     CONSTRAINT PK_DailyClicks PRIMARY KEY (StatDate, TenantId, SiteId, TrackId)
 );

@@ -173,15 +173,51 @@ function parseUa(): { device_type: string; browser: string; os: string } {
   return { device_type, browser, os };
 }
 
-function shouldSample(): boolean {
+/** 32-bit FNV-1a: small, fast, well distributed for ids. */
+function fnv1a(str: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
+}
+
+/**
+ * Sampling is decided once per visitor (per session before consent), not per event:
+ * the same key always gets the same answer, so a sampled visitor's sessions and funnels
+ * stay complete and unsampled visitors send nothing.
+ */
+function inSample(key: string): boolean {
   const rate = config?.sampleRate ?? 1;
   if (rate >= 1) return true;
-  return Math.random() < rate;
+  if (rate <= 0) return false;
+  return fnv1a(`${config?.siteId}:${key}`) / 4294967296 < rate;
+}
+
+/** Schema limits enforced by the collector; one oversize field would reject the whole batch. */
+function clip(value: string | undefined, max: number): string | undefined {
+  return value !== undefined && value.length > max ? value.slice(0, max) : value;
+}
+
+function fitToSchema(ev: QueuedEvent): QueuedEvent {
+  ev.event_name = clip(ev.event_name, 64) as string;
+  ev.page_url = clip(ev.page_url, 2048);
+  ev.page_path = clip(ev.page_path, 2048);
+  ev.referrer = clip(ev.referrer, 2048);
+  ev.track_id = clip(ev.track_id, 128);
+  if (ev.properties && typeof ev.properties.track_id === 'string') {
+    ev.properties.track_id = clip(ev.properties.track_id, 128);
+  }
+  return ev;
 }
 
 function buildEvent(eventName: string, props?: Record<string, unknown>): QueuedEvent | null {
   if (!config || optedOut || isBlockedPath()) return null;
-  if (!shouldSample()) return null;
+
+  const sessionId = getSessionId();
+  const visitorId = consent === 'granted' ? getVisitorId() : 'anonymous';
+  if (!inSample(visitorId === 'anonymous' ? sessionId : visitorId)) return null;
 
   const ua = parseUa();
   const now = new Date().toISOString();
@@ -189,6 +225,9 @@ function buildEvent(eventName: string, props?: Record<string, unknown>): QueuedE
   if (identifiedUserId && config.allowIdentify) {
     mergedProps.identified_user_hash = identifiedUserId;
   }
+  const rate = config.sampleRate ?? 1;
+  // Lets reports scale sampled counts back up (count / sample_rate).
+  if (rate < 1) mergedProps.sample_rate = rate;
 
   return {
     event_id: uuid(),
@@ -197,8 +236,8 @@ function buildEvent(eventName: string, props?: Record<string, unknown>): QueuedE
     event_name: eventName,
     timestamp: now,
     client_ts: now,
-    session_id: getSessionId(),
-    visitor_id: consent === 'granted' ? getVisitorId() : 'anonymous',
+    session_id: sessionId,
+    visitor_id: visitorId,
     page_url: maskUrl(location.href),
     page_path: location.pathname,
     referrer: document.referrer || undefined,
@@ -224,6 +263,7 @@ function scheduleFlush(immediate = false): void {
 }
 
 function enqueue(ev: QueuedEvent, holdUntilConsent = false): void {
+  fitToSchema(ev);
   if (holdUntilConsent || (config?.consentRequired && consent === 'pending')) {
     pendingBuffer.push(ev);
     if (pendingBuffer.length > QUEUE_MAX * 2) {
@@ -246,9 +286,13 @@ function enqueue(ev: QueuedEvent, holdUntilConsent = false): void {
 
 function flushPending(): void {
   if (consent !== 'granted') return;
+  const visitorId = getVisitorId();
+  // Held events were sampled by session; re-decide by visitor now that we have one.
+  const sampled = inSample(visitorId);
   for (const ev of pendingBuffer) {
+    if (!sampled) continue;
     ev.consent_granted = true;
-    ev.visitor_id = getVisitorId();
+    ev.visitor_id = visitorId;
     queue.push(ev);
   }
   pendingBuffer = [];
@@ -268,8 +312,17 @@ function collectUrl(path: '/v1/collect' | '/v1/collect/beacon'): string {
   return `${config?.apiHost ?? ''}${path}`;
 }
 
+/**
+ * sent_at is the client clock at the moment of sending; the collector compares it with its own
+ * receive time to correct every event timestamp for the device's clock skew.
+ */
 function payloadBody(events: QueuedEvent[]): string {
-  return JSON.stringify({ site_id: config!.siteId, write_key: config!.writeKey, events });
+  return JSON.stringify({
+    site_id: config!.siteId,
+    write_key: config!.writeKey,
+    sent_at: new Date().toISOString(),
+    events,
+  });
 }
 
 type SendOutcome = 'ok' | 'retry' | 'drop';

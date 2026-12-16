@@ -145,6 +145,7 @@ npm run db:reset         # 清空全部分析資料後重建 DB（需先停 dev/
 | `autoTrack` | pageView / clicks / outboundLinks | 自動追蹤 |
 | `clickSelector` | `[data-track], a[href]` | 點擊委派選擇器 |
 | `blockPaths` | `['/account/*']` | 不送事件的路徑 |
+| `sampleRate` | `1`（全送） | 抽樣比例 0～1。**以訪客為單位**決定（同一訪客跨頁、跨次造訪結果一致；未同意 Cookie 前以 session 決定），被抽中訪客的所有事件都會送出並帶 `properties.sample_rate`，報表可用「計數 ÷ sample_rate」還原 |
 
 #### 4. URL 怎麼填（本機 / LAN / 正式）
 
@@ -265,6 +266,8 @@ MGA_IP_MODE=anonymized
 機器人過濾以 Collector **實際收到的 `User-Agent` Header** 判斷（payload 內的 `user_agent` 會被覆蓋）；空白 UA、爬蟲與 `curl`、`node`、`axios`、Postman 等 HTTP 工具都會被丟棄（仍回 204）。用 curl 手動測試寫入時請加 `-A "Mozilla/5.0"`。
 
 **SDK 送出可靠性**：SDK 以 `text/plain` 送出 JSON（CORS simple request，免 preflight），每次最多 20 筆。Collector 無回應或回 408/429/5xx 時，事件留在記憶體中以 5 秒起、最長 60 秒的指數退避重試（最多保留 100 筆，超過丟最舊的）；400/401/403 不重試。頁面關閉或切到背景時改用 `navigator.sendBeacon`（送到 `/v1/collect/beacon`）；若瀏覽器拒收，事件存入 `localStorage`（`_mga_unsent`），下次載入同站頁面時補送（24 小時內）。重送造成的重複由伺服器以 `event_id` 去重。使用者拒絕同意或 `opt_out` 時會清除暫存。
+
+**事件時間**：入庫的 `event_time_utc` 是「客戶端時間 + 裝置時鐘誤差修正」。SDK 每次送出時帶 `sent_at`（當下的裝置時間），Collector 以「收到時間 − `sent_at`」算出誤差並套用到該請求的所有事件；修正後晚於收到時間者改為收到時間，早於 72 小時者丟棄（同 GA4）。舊版 SDK 沒有 `sent_at` 時不修正誤差，只做上述兩項檢查。SDK 也會把超過長度上限的欄位（`page_path` 2048、`track_id` 128、`event_name` 64 字元）截斷，避免單一事件讓整批被拒。
 
 **SQLite 鎖等待**：服務端的寫入交易在其他程序持有寫入鎖時，以非同步退避重試（最長 `MGA_DB_TX_WAIT_MS`，預設 10000 ms），不會阻塞 event loop；一般單句 SQL 的 `busy_timeout` 為 `MGA_DB_BUSY_MS`（預設 2000 ms）。
 

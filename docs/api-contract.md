@@ -95,4 +95,8 @@ Mock 實作：`visitor_id` 換成隨機的 `deleted-<32 hex>`（不保留原 id 
 
 見 [sql/schema.sql](../sql/schema.sql)。
 
+- `event_time_utc` 已由 Collector 修正裝置時鐘誤差（見 README「事件時間」），不會晚於 Collector 收到的時間，也不早於收到前 72 小時。
+- `DailyPageViews` 的主鍵是 `(StatDate, TenantId, SiteId, PagePathHash)`；`PagePathHash` 是 SQL Server 自動計算的 `HASHBYTES('SHA2_256', PagePath)`（persisted），寫入端只需寫 `PagePath`，upsert 時以 hash 比對（範例見 schema.sql 註解）。舊版以 `PagePath` 為主鍵的資料庫請執行 [sql/migrations/001-daily-page-views-hash-key.sql](../sql/migrations/001-daily-page-views-hash-key.sql)。
+- `DailyClicks.TrackId` 上限 128 字元；由 `link_url` 組成的 `link:<url>` 需截斷至 128。
+
 JSON Schema：[schemas/event.schema.json](../schemas/event.schema.json)、[schemas/mssql-batch.schema.json](../schemas/mssql-batch.schema.json)。

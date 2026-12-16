@@ -26,6 +26,8 @@ export const analyticsEventSchema = z.object({
 export const collectPayloadSchema = z.object({
   site_id: z.string().min(1).max(32),
   write_key: z.string().min(8).max(64),
+  /** Client clock when the request was sent; used to correct event times for clock skew. */
+  sent_at: z.string().datetime().optional(),
   events: z.array(analyticsEventSchema).min(1).max(50),
 });
 

@@ -1,21 +1,29 @@
 import { withTransaction, type MgaDatabase } from './db.js';
 import { localDate, normalizeTimeZone } from './time.js';
 
-/** Track id used for daily_clicks: explicit track_id, else properties.track_id, else link:<url>. */
+/** DailyClicks.TrackId is NVARCHAR(128). */
+export const TRACK_ID_MAX = 128;
+
+/**
+ * Track id used for daily_clicks: explicit track_id, else properties.track_id, else link:<url>,
+ * clipped to TRACK_ID_MAX (a long link URL must not make the storage insert fail).
+ */
 export function resolveAggregateTrackId(
   trackId: string | null | undefined,
   propertiesJson: string | null | undefined
 ): string | undefined {
-  if (trackId) return trackId;
-  if (!propertiesJson) return undefined;
-  try {
-    const props = JSON.parse(propertiesJson) as { track_id?: unknown; link_url?: unknown };
-    if (typeof props.track_id === 'string') return props.track_id;
-    if (typeof props.link_url === 'string') return `link:${props.link_url}`;
-  } catch {
-    /* malformed properties */
+  let id: string | undefined;
+  if (trackId) id = trackId;
+  else if (propertiesJson) {
+    try {
+      const props = JSON.parse(propertiesJson) as { track_id?: unknown; link_url?: unknown };
+      if (typeof props.track_id === 'string') id = props.track_id;
+      else if (typeof props.link_url === 'string') id = `link:${props.link_url}`;
+    } catch {
+      /* malformed properties */
+    }
   }
-  return undefined;
+  return id ? id.slice(0, TRACK_ID_MAX) : undefined;
 }
 
 /** UTC hour bucket, e.g. 2026-12-16T03:00:00 (dashboard converts to local time). */
