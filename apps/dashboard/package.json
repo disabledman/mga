@@ -4,6 +4,6 @@
   "private": true,
   "scripts": {
     "dev": "node server.mjs",
-    "start": "node server.mjs"
+    "start": "node --env-file-if-exists=../../.env server.mjs"
   }
 }

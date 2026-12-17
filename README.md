@@ -21,7 +21,7 @@ Query API :7100  →  Dashboard :7808
 
 ## 快速開始
 
-需要 **Node.js ≥ 22.5**（內建 `node:sqlite`，無需 Visual Studio / `better-sqlite3` 編譯）。若用 nvm：
+需要 **Node.js ≥ 22.9**（內建 `node:sqlite`，無需 Visual Studio / `better-sqlite3` 編譯）。若用 nvm：
 
 ```bash
 nvm use
@@ -234,7 +234,7 @@ npm run db:init          # 僅第一次；已有 data/mga.db 可略過
 cp .env.example .env     # 依正式環境修改（見下方）
 ```
 
-`.env.example` 不會自動載入，需複製為 `.env` 並以 PM2 `env_file`、systemd `EnvironmentFile` 或 shell 匯出變數。
+各服務啟動時會讀專案根目錄的 `.env`（`npm run start` 與 PM2 設定檔都以 `node --env-file` 載入；`.env.example` 本身不會被讀）。已存在於環境中的變數優先於 `.env`。改完 `.env` 後重啟服務即生效。
 
 > **必填密鑰，未設定就無法啟動。** 只有 `npm run dev` 會帶入開發用預設值（設定 `MGA_DEV_MODE=1`）。其他啟動方式（`npm run start`、PM2、systemd）若下列變數**未設定、仍是開發預設值或 `<...>` 佔位字串、或長度不足**，服務會印出原因並以 exit code 1 結束：
 >
@@ -260,6 +260,7 @@ MGA_QUERY_PORT=7100
 MGA_QUERY_URL=http://127.0.0.1:7100
 MGA_DASHBOARD_PORT=7808
 MGA_DASHBOARD_API_KEY=<報表 API key，見下方「報表 API 金鑰」>
+MGA_DASHBOARD_SITE_ID=s_prod
 MGA_ADMIN_TOKEN=<admin token，至少 24 字元>
 MGA_IP_MODE=anonymized
 ```
@@ -280,27 +281,41 @@ MGA_IP_MODE=anonymized
 
 對接公司真實 MSSQL API 時，將 `MGA_MSSQL_API_URL` 改為正式 URL，可不跑 mock-mssql-api。
 
+Dashboard 頂端有**站台選單**，列出 `MGA_DASHBOARD_API_KEY` 所屬 tenant 的所有站台（不會出現其他 tenant 的站）。預設顯示順序：網址的 `?site=`、這個瀏覽器上次選的站、`MGA_DASHBOARD_SITE_ID`、第一個啟用中的站。選擇會寫進網址，可直接把連結分享給同事。
+
 ### 3. 啟動服務（正式區）
 
-各服務需**同時常駐**（缺 writer 則佇列不會寫入報表）：
+各服務需**同時常駐**（缺 writer 則佇列不會寫入報表）。建議用 [PM2](https://pm2.keymetrics.io/) 與專案根目錄的 [`ecosystem.config.cjs`](ecosystem.config.cjs)（先 `npm run build`、填好 `.env`）：
+
+```bash
+npm install -g pm2
+pm2 start ecosystem.config.cjs
+pm2 save
+pm2 startup              # Linux：印出開機自動啟動的指令，照著執行一次
+```
+
+| 程序 | 服務 |
+|------|------|
+| `mga-collector` | Collector（:7080，對外） |
+| `mga-writer` | 佇列 → 儲存 API |
+| `mga-mssql` | mock-mssql-api（SQLite 儲存）。`MGA_MSSQL_API_URL` 指向非本機（公司 MSSQL API）時不啟動 |
+| `mga-query` | Query API（:7100，本機） |
+| `mga-dashboard` | Dashboard（:7808，本機） |
+
+- 設定檔在啟動前會檢查：找不到 `.env` 或尚未 `npm run build` 時直接報錯，不會啟動一半。
+- 每個服務各一個程序（共用同一個 SQLite），異常結束時以 100 ms 起、最長 15 秒的退避自動重啟；記憶體超過 512 MB 時重啟。Writer 重啟時會把處理到一半的批次放回佇列，重複事件以 `event_id` 去重。
+- 改完 `.env`：`pm2 restart ecosystem.config.cjs`。更新程式：`git pull && npm install && npm run build && pm2 restart ecosystem.config.cjs`。
+- 切換到公司 MSSQL API（或切回 mock）會改變要跑的程序：`pm2 delete ecosystem.config.cjs && pm2 start ecosystem.config.cjs && pm2 save`。
+- Windows 上 PM2 沒有 `pm2 startup`，開機自動啟動需另用工作排程器執行 `pm2 resurrect`。
+
+不用 PM2 時，可各開一個終端機（同樣會讀 `.env`）：
 
 ```bash
 npm run start -w @mga/collector
 npm run start -w @mga/writer
-npm run start -w @mga/mock-mssql-api    # 或改接真實 API 時省略
+npm run start -w @mga/mock-mssql-api    # 改接真實 API 時省略
 npm run start -w @mga/query-api
 npm run start -w @mga/dashboard
-```
-
-以 [PM2](https://pm2.keymetrics.io/) 為例（在專案根目錄、已設定 `.env` 後）：
-
-```bash
-pm2 start npm --name mga-collector -- run start -w @mga/collector
-pm2 start npm --name mga-writer -- run start -w @mga/writer
-pm2 start npm --name mga-mssql -- run start -w @mga/mock-mssql-api
-pm2 start npm --name mga-query -- run start -w @mga/query-api
-pm2 start npm --name mga-dashboard -- run start -w @mga/dashboard
-pm2 save
 ```
 
 **避免磁碟被寫滿（正式區必做）：**
@@ -583,8 +598,9 @@ npm run db:anonymize-ips
 }
 ```
 
-**Query**（Header `Authorization: Bearer <報表 API key>`；`site_id` 必填且須屬於該 key 的 tenant）
+**Query**（Header `Authorization: Bearer <報表 API key>`；`/v1/reports/*` 的 `site_id` 必填且須屬於該 key 的 tenant）
 
+- `GET /v1/sites` — 報表 API key 所屬 tenant 的站台清單（`site_id`、`name`、`timezone`、`is_active`），Dashboard 的站台選單用
 - `GET /v1/reports/overview?site_id=s_demo`
 - `GET /v1/reports/visitors?site_id=s_demo` — 不重複訪客、新/回訪客、滾動 7 天留存率（可選 `date=YYYY-MM-DD`）
 - `GET /v1/reports/pages?site_id=s_demo`

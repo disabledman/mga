@@ -13,6 +13,7 @@ import {
   listDlq,
   localDate,
   localMidnightUtc,
+  normalizeTimeZone,
   openDb,
   purgeExpiredEvents,
   replayDlq,
@@ -78,7 +79,7 @@ const siteOfTenantStmt = db.prepare(
 app.addHook('preHandler', async (request: FastifyRequest, reply: FastifyReply) => {
   const path = request.url.split('?')[0];
   const isReport = path.startsWith('/v1/reports/');
-  if (!isReport && !path.startsWith('/v1/privacy/')) return;
+  if (!isReport && path !== '/v1/sites' && !path.startsWith('/v1/privacy/')) return;
 
   const tenantId = resolveTenantByApiKey(db, bearerToken(request));
   if (!tenantId) {
@@ -200,6 +201,30 @@ app.get('/health', async () => ({
   processing_depth: getProcessingDepth(db),
   dlq_count: getDlqCount(db),
 }));
+
+const sitesOfTenantStmt = db.prepare(
+  `SELECT site_id, name, timezone, is_active FROM analytics_sites WHERE tenant_id = ? ORDER BY is_active DESC, name, site_id`
+);
+
+/** Sites of the API key's tenant (for the dashboard's site picker); never other tenants' sites. */
+app.get('/v1/sites', async (request) => {
+  const tenantId = requireTenant(request);
+  const rows = sitesOfTenantStmt.all(tenantId) as Array<{
+    site_id: string;
+    name: string;
+    timezone: string | null;
+    is_active: number;
+  }>;
+  return {
+    tenant_id: tenantId,
+    sites: rows.map((r) => ({
+      site_id: r.site_id,
+      name: r.name,
+      timezone: normalizeTimeZone(r.timezone),
+      is_active: r.is_active === 1,
+    })),
+  };
+});
 
 app.get('/v1/reports/overview', async (request) => {
   const tenantId = requireTenant(request);

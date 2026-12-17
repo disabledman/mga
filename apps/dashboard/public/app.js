@@ -1,11 +1,81 @@
 const REFRESH_MS = 10000;
 const REQUEST_TIMEOUT_MS = 15000;
 
+// Selected site. siteGen changes on every switch, so answers for the previous site are dropped
+// instead of being drawn under the new site's name.
+let siteId = null;
+let siteGen = 0;
+
+class StaleSiteError extends Error {}
+
 async function api(path) {
+  const gen = siteGen;
+  const url = '/api' + path + (path.includes('?') ? '&' : '?') + 'site_id=' + encodeURIComponent(siteId);
   // A hung request must not stall the refresh loop forever.
-  const res = await fetch('/api' + path, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+  const res = await fetch(url, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+  if (gen !== siteGen) throw new StaleSiteError();
   if (!res.ok) throw new Error(await res.text());
-  return res.json();
+  const body = await res.json();
+  if (gen !== siteGen) throw new StaleSiteError();
+  return body;
+}
+
+const SITE_STORAGE_KEY = 'mga_dashboard_site';
+
+function setSiteStatus(msg) {
+  const el = document.getElementById('siteStatus');
+  el.textContent = msg || '';
+  el.hidden = !msg;
+}
+
+/**
+ * Fill the site picker with the API key's sites. Choice order: ?site= in the URL, the last
+ * choice in this browser, MGA_DASHBOARD_SITE_ID, then the first active site.
+ */
+async function loadSites() {
+  const res = await fetch('/api/sites', { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+  if (!res.ok) throw new Error('sites: HTTP ' + res.status + ' ' + (await res.text()));
+  const data = await res.json();
+  const sites = data.sites || [];
+  document.getElementById('tenantId').textContent = data.tenant_id || '';
+  const select = document.getElementById('siteSelect');
+  select.innerHTML = sites
+    .map(function (s) {
+      const label = (s.name ? s.name + '（' + s.site_id + '）' : s.site_id) + (s.is_active ? '' : ' · 已停用');
+      return '<option value="' + escapeHtml(s.site_id) + '">' + escapeHtml(label) + '</option>';
+    })
+    .join('');
+  if (!sites.length) {
+    select.disabled = true;
+    setSiteStatus('這把報表 API key 所屬的租戶還沒有任何站台。請先在 analytics_sites 新增站台。');
+    return false;
+  }
+  const ids = sites.map(function (s) { return s.site_id; });
+  const fromUrl = new URLSearchParams(location.search).get('site');
+  let saved = null;
+  try { saved = localStorage.getItem(SITE_STORAGE_KEY); } catch (_) {}
+  const firstActive = (sites.find(function (s) { return s.is_active; }) || sites[0]).site_id;
+  const pick = [fromUrl, saved, data.default_site_id].find(function (id) { return id && ids.includes(id); });
+  if (fromUrl && !ids.includes(fromUrl)) setSiteStatus('找不到站台「' + fromUrl + '」，已改顯示其他站台。');
+  selectSite(pick || firstActive);
+  select.addEventListener('change', function () {
+    setSiteStatus('');
+    selectSite(select.value);
+    refreshLoop();
+  });
+  return true;
+}
+
+function selectSite(id) {
+  siteId = id;
+  siteGen += 1;
+  document.getElementById('siteSelect').value = id;
+  try { localStorage.setItem(SITE_STORAGE_KEY, id); } catch (_) {}
+  const url = new URL(location.href);
+  url.searchParams.set('site', id);
+  history.replaceState(null, '', url);
+  // Dim the previous site's numbers until the new site's first refresh has drawn.
+  document.body.classList.add('switching');
 }
 
 function fillTable(tbody, rows, keys) {
@@ -359,21 +429,22 @@ function drawHourly(hourly) {
 }
 
 async function refresh() {
+  if (!siteId) return; // site list not loaded yet (or the tenant has no site)
   try {
-    const overview = await api('/overview?site_id=s_demo');
+    const overview = await api('/overview');
     if (overview.timezone) siteTimeZone = overview.timezone;
     document.querySelectorAll('.tz-name').forEach(function (el) {
       el.textContent = siteTimeZone;
     });
     renderOverview(overview);
 
-    const visitors = await api('/visitors?site_id=s_demo');
+    const visitors = await api('/visitors');
     renderVisitorCards(visitors);
 
-    const sessions = await api('/sessions?site_id=s_demo&days=7');
+    const sessions = await api('/sessions?days=7');
     renderSessionCards(sessions.totals || {});
 
-    const channels = await api('/acquisition?site_id=s_demo&days=7&dimension=channel');
+    const channels = await api('/acquisition?days=7&dimension=channel');
     fillTable(
       document.querySelector('#channels tbody'),
       (channels.rows || []).map(function (r) {
@@ -387,7 +458,7 @@ async function refresh() {
       ['channel', 'sessions', 'engagement', 'time']
     );
 
-    const sources = await api('/acquisition?site_id=s_demo&days=7&dimension=source_medium');
+    const sources = await api('/acquisition?days=7&dimension=source_medium');
     fillTable(
       document.querySelector('#sources tbody'),
       (sources.rows || []).map(function (r) {
@@ -401,13 +472,13 @@ async function refresh() {
       ['sm', 'sessions', 'bounce', 'time']
     );
 
-    const audience = await api('/audience?site_id=s_demo&days=7');
+    const audience = await api('/audience?days=7');
     fillAudience('#audDevice', 'device_type', audience.device_type);
     fillAudience('#audCountry', 'country', audience.country);
     fillAudience('#audBrowser', 'browser', audience.browser);
     fillAudience('#audOs', 'os', audience.os);
 
-    const pages = await api('/pages?site_id=s_demo&days=7');
+    const pages = await api('/pages?days=7');
     fillTable(
       document.querySelector('#pages tbody'),
       (pages.pages || []).map(function (r) {
@@ -423,7 +494,7 @@ async function refresh() {
       ['page_path', 'views', 'entrances', 'time', 'scroll', 'exit']
     );
 
-    const clicks = await api('/clicks?site_id=s_demo&days=7');
+    const clicks = await api('/clicks?days=7');
     fillTable(document.querySelector('#clicks tbody'), clicks.clicks, ['track_id', 'clicks']);
 
     const recentRows = (overview.recent_events || []).map(function (r) {
@@ -445,10 +516,11 @@ async function refresh() {
       'client_ip',
     ]);
 
-    const hourlyRes = await api('/hourly?site_id=s_demo');
+    const hourlyRes = await api('/hourly');
     drawHourly(hourlyRes.hourly || []);
+    document.body.classList.remove('switching');
   } catch (e) {
-    console.error(e);
+    if (!(e instanceof StaleSiteError)) console.error(e);
   }
 }
 
@@ -457,15 +529,23 @@ async function refresh() {
 let refreshTimer = null;
 let refreshing = false;
 
+let rerunNow = false;
+
 async function refreshLoop() {
-  if (refreshing) return;
+  if (refreshing) {
+    // Site switched mid-refresh: run again as soon as the current (now stale) one ends.
+    rerunNow = true;
+    return;
+  }
   refreshing = true;
   clearTimeout(refreshTimer);
   try {
     await refresh();
   } finally {
     refreshing = false;
-    if (!document.hidden) refreshTimer = setTimeout(refreshLoop, REFRESH_MS);
+    const delay = rerunNow ? 0 : REFRESH_MS;
+    rerunNow = false;
+    if (!document.hidden) refreshTimer = setTimeout(refreshLoop, delay);
   }
 }
 
@@ -477,4 +557,12 @@ document.addEventListener('visibilitychange', function () {
   }
 });
 
-refreshLoop();
+loadSites().then(
+  function (ok) {
+    if (ok) refreshLoop();
+  },
+  function (e) {
+    console.error(e);
+    setSiteStatus('無法載入站台清單（' + e.message + '）。請確認 Query API 已啟動、MGA_DASHBOARD_API_KEY 正確。');
+  }
+);

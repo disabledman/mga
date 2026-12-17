@@ -24,6 +24,10 @@ if (!DEV_MODE && (!API_KEY || API_KEY === DEMO_KEY || /^<.*>$/.test(API_KEY))) {
   process.exit(1);
 }
 
+// Site shown first when the browser has not picked one (?site= or its last choice).
+// Unset: the tenant's first active site.
+const DEFAULT_SITE_ID = (process.env.MGA_DASHBOARD_SITE_ID || '').trim();
+
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
 
 // Upstream protection: a slow Query API must not make this proxy pile up open requests.
@@ -45,7 +49,11 @@ const server = createServer(async (req, res) => {
       res.setHeader('Retry-After', '5');
       return sendJson(res, 503, { error: 'dashboard_busy' });
     }
-    const target = QUERY_API + url.pathname.replace('/api', '/v1/reports') + url.search;
+    // /api/sites → /v1/sites (site picker); every other /api/* → /v1/reports/*.
+    const isSites = url.pathname === '/api/sites';
+    const target = isSites
+      ? QUERY_API + '/v1/sites'
+      : QUERY_API + url.pathname.replace('/api', '/v1/reports') + url.search;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new Error('upstream_timeout')), UPSTREAM_TIMEOUT_MS);
     // Browser went away (tab closed, its own timeout): stop waiting on the Query API too.
@@ -58,7 +66,10 @@ const server = createServer(async (req, res) => {
         headers: { Authorization: `Bearer ${API_KEY}` },
         signal: controller.signal,
       });
-      const body = await apiRes.text();
+      let body = await apiRes.text();
+      if (isSites && apiRes.ok) {
+        body = JSON.stringify({ ...JSON.parse(body), default_site_id: DEFAULT_SITE_ID || null });
+      }
       if (!res.writableEnded && !res.destroyed) {
         res.writeHead(apiRes.status, { 'Content-Type': 'application/json' });
         res.end(body);

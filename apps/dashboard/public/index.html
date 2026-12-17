@@ -9,7 +9,12 @@
 <body>
   <header>
     <h1>MGA Analytics</h1>
-    <p class="sub">tenant <code>t_demo</code> · site <code>s_demo</code></p>
+    <p class="sub">
+      <label for="siteSelect">站台</label>
+      <select id="siteSelect"></select>
+      <span class="tenant">tenant <code id="tenantId"></code></span>
+    </p>
+    <p class="site-status" id="siteStatus" hidden></p>
   </header>
   <p class="section-note overview-note">訪客指標依 visitor_id 統計，不含 anonymous（未同意追蹤前的事件）。</p>
   <section class="cards" id="overview"></section>

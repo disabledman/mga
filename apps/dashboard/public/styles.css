@@ -7,7 +7,17 @@ body {
   color: #e7ecf3;
 }
 header h1 { margin: 0 0 0.25rem; }
-.sub { color: #8b9cb3; margin: 0 0 1.5rem; }
+.sub { color: #8b9cb3; margin: 0 0 1.5rem; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; }
+.sub select {
+  background: #1a2332; color: #e7ecf3; border: 1px solid #2d3a4d; border-radius: 6px;
+  padding: 0.3rem 0.5rem; font: inherit; max-width: 100%;
+}
+.site-status {
+  background: #3a2f12; border: 1px solid #7a5d12; color: #f3d38a;
+  padding: 0.6rem 0.9rem; border-radius: 8px; margin: -0.75rem 0 1.5rem;
+}
+/* Previous site's numbers stay visible but dimmed until the new site has loaded. */
+body.switching main, body.switching section, body.switching .overview-note { opacity: 0.4; transition: opacity 0.15s; }
 .cards {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
