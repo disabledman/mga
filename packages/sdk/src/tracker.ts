@@ -18,7 +18,13 @@ export interface MgaInitOptions {
   };
   clickSelector?: string;
   maskQueryParams?: string[];
+  /** Paths never tracked: exact path, or a prefix ending in '*' ('/account/*'). */
   blockPaths?: string[];
+  /**
+   * When set, only these paths are tracked (same pattern rules as blockPaths); blockPaths still
+   * applies on top. Matching ignores case and a trailing slash.
+   */
+  allowPaths?: string[];
 }
 
 type ConsentState = 'pending' | 'granted' | 'denied';
@@ -181,13 +187,28 @@ function maskUrl(url: string): string {
   }
 }
 
-function isBlockedPath(): boolean {
-  if (!config?.blockPaths?.length) return false;
-  const path = location.pathname;
-  return config.blockPaths.some((p) => {
-    if (p.endsWith('*')) return path.startsWith(p.slice(0, -1));
-    return path === p;
+/** Lower-case, without a trailing slash ('/' stays '/'). */
+function normalizePath(path: string): string {
+  const p = path.toLowerCase();
+  return p.length > 1 && p.endsWith('/') ? p.slice(0, -1) : p;
+}
+
+function matchesPath(path: string, patterns: string[]): boolean {
+  const target = normalizePath(path);
+  return patterns.some((pattern) => {
+    if (pattern.endsWith('*')) return target.startsWith(pattern.slice(0, -1).toLowerCase());
+    return target === normalizePath(pattern);
   });
+}
+
+/**
+ * Whether events of a page are recorded. `path` is the page the event belongs to, which after an
+ * SPA navigation is not the current location (engagement of the page just left).
+ */
+function isTrackedPath(path: string): boolean {
+  if (!config) return false;
+  if (config.allowPaths?.length && !matchesPath(path, config.allowPaths)) return false;
+  return !(config.blockPaths?.length && matchesPath(path, config.blockPaths));
 }
 
 function canSend(): boolean {
@@ -275,7 +296,7 @@ function buildEvent(
   props?: Record<string, unknown>,
   page?: PageRef
 ): QueuedEvent | null {
-  if (!config || optedOut || isBlockedPath()) return null;
+  if (!config || optedOut || !isTrackedPath(page?.path ?? location.pathname)) return null;
 
   const sessionId = getSessionId();
   const visitorId = consent === 'granted' ? getVisitorId() : 'anonymous';

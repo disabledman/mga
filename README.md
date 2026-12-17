@@ -150,7 +150,8 @@ npm run db:reset         # 清空全部分析資料後重建 DB（需先停 dev/
 | `consentRequired` | `false` | `true` 時須先 `analytics('consent','grant')` 才送事件。同意前 SDK **不讀寫任何 Cookie 或 localStorage**：事件先暫存在記憶體（session id 只存在記憶體），同意後才寫入 `_mga_vid` / `_mga_sid` 並送出，暫存事件併入同一個 session。`consent('deny')` 或 `opt_out` 會刪除既有的 MGA Cookie |
 | `autoTrack` | pageView / clicks / outboundLinks / engagement / scroll | 自動追蹤；`engagement`（預設 `true`）在頁面切到背景、關閉或 SPA 換頁時送出 `user_engagement`，記錄該頁的前景停留毫秒數；`scroll`（預設 `true`）在每次頁面瀏覽捲到 25 / 50 / 75 / 90% 時各送一次 `scroll` 事件（無法捲動的短頁不送，同 GA4） |
 | `clickSelector` | `[data-track], a[href]` | 點擊委派選擇器 |
-| `blockPaths` | `['/account/*']` | 不送事件的路徑 |
+| `blockPaths` | `['/account/*']` | 不送事件的路徑：完全相符，或結尾 `*` 為前綴（例：`/account/*`）。判斷依事件所屬的頁面（SPA 換頁後，前一頁的停留時間仍會送出） |
+| `allowPaths` | 未設定 | 設定後**只追蹤這些路徑**，規則同 `blockPaths`（`/` 只代表首頁；要含子頁用 `/helpcenter/*`），`blockPaths` 仍會再排除。比對不分大小寫、忽略結尾的 `/` 與查詢字串 |
 | `sampleRate` | `1`（全送） | 抽樣比例 0～1。**以訪客為單位**決定（同一訪客跨頁、跨次造訪結果一致；未同意 Cookie 前以 session 決定），被抽中訪客的所有事件都會送出並帶 `properties.sample_rate`，報表可用「計數 ÷ sample_rate」還原 |
 
 #### 4. URL 怎麼填（本機 / LAN / 正式）
