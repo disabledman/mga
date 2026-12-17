@@ -98,6 +98,39 @@ CREATE INDEX IX_DailyVisitors_Visitor
     ON analytics.DailyVisitors (TenantId, SiteId, VisitorId, StatDate);
 GO
 
+-- DailyPageDevices: per-page views and engagement by device per day (StatDate in the site's time
+-- zone). Same contributions as DailyPageViews (ViewCount: page_view; EngagementMs:
+-- user_engagement), keyed by the event's DeviceType + Os; the report derives PC / Mac / iPhone /
+-- iPad / Android phone / Android tablet from those two at query time.
+CREATE TABLE analytics.DailyPageDevices (
+    StatDate     DATE           NOT NULL,
+    TenantId     NVARCHAR(32)   NOT NULL,
+    SiteId       NVARCHAR(32)   NOT NULL,
+    PagePath     NVARCHAR(2048) NOT NULL,
+    PagePathHash AS CAST(HASHBYTES('SHA2_256', PagePath) AS BINARY(32)) PERSISTED NOT NULL,
+    DeviceType   NVARCHAR(16)   NOT NULL,
+    Os           NVARCHAR(64)   NOT NULL,
+    ViewCount    BIGINT         NOT NULL DEFAULT 0,
+    EngagementMs BIGINT         NOT NULL DEFAULT 0,
+    -- Key size: 3 + 64 + 64 + 32 + 32 + 128 = 323 bytes (< 900).
+    CONSTRAINT PK_DailyPageDevices PRIMARY KEY (StatDate, TenantId, SiteId, PagePathHash, DeviceType, Os)
+);
+GO
+
+-- DailyLogins: one row per logged-in user per active day: events whose
+-- properties_json.identified_user_hash is set (analytics('identify', id)). Insert-if-missing.
+CREATE TABLE analytics.DailyLogins (
+    TenantId     NVARCHAR(32)   NOT NULL,
+    SiteId       NVARCHAR(32)   NOT NULL,
+    StatDate     DATE           NOT NULL,
+    UserHash     NVARCHAR(64)   NOT NULL,
+    CONSTRAINT PK_DailyLogins PRIMARY KEY (TenantId, SiteId, StatDate, UserHash)
+);
+GO
+
+CREATE INDEX IX_DailyLogins_User ON analytics.DailyLogins (TenantId, UserHash);
+GO
+
 -- Sessions: one row per session, maintained on ingest (order-independent merge):
 --   StartUtc = MIN, EndUtc = MAX, PageViews / Interactions / EngagementMs summed;
 --   StatDate (site time zone), LandingPath, Source, Medium, Campaign, Channel come from the

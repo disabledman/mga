@@ -138,6 +138,7 @@ npm run db:reset         # 清空全部分析資料後重建 DB（需先停 dev/
 | 外連 | `<a href="https://..." data-track="demo_outbound">`（需 `outboundLinks: true`） |
 | 排除不追蹤 | 元素加 `class="no-track"` |
 | 自訂事件 | `analytics('track', 'event_name', { track_id: '...' }); analytics('flush');` |
+| 會員登入（統計頁「每日不重覆登入數」） | `init` 設 `allowIdentify: true`，會員登入後呼叫 `analytics('identify', 會員代碼)`。代碼只存在頁面記憶體，**已登入狀態下每次載入頁面也要再呼叫一次**（SPA 在 App 啟動、取得登入狀態時呼叫即可）。需使用者已同意追蹤。建議傳雜湊過的會員代碼，不要傳 Email 或手機號碼（最長 64 字元） |
 
 #### 3. `init` 選項摘要
 
@@ -282,6 +283,14 @@ MGA_IP_MODE=anonymized
 對接公司真實 MSSQL API 時，將 `MGA_MSSQL_API_URL` 改為正式 URL，可不跑 mock-mssql-api。
 
 Dashboard 頂端有**站台選單**，列出 `MGA_DASHBOARD_API_KEY` 所屬 tenant 的所有站台（不會出現其他 tenant 的站）。預設顯示順序：網址的 `?site=`、這個瀏覽器上次選的站、`MGA_DASHBOARD_SITE_ID`、第一個啟用中的站。選擇會寫進網址，可直接把連結分享給同事。
+
+頂端的「**統計**」按鈕開啟統計頁（`/stats.html`，切換時保留目前站台）：
+
+- **每日瀏覽裝置比例**：近 7 / 30 / 90 天，每天各裝置頁面瀏覽的 100% 堆疊長條圖（滑鼠移入看次數與比例，可展開表格）。裝置由 `device_type` + `os` 組合：PC（Windows 桌機）、Mac、iPhone、iPad、Android 手機、Android 平板、其他。
+- **每日每頁停留時間前 20 名**：選日期（‹ › 切換前後一天），依當天總停留時間排名，可用裝置按鈕篩選。
+- **每日不重覆登入數**：近 7 / 30 / 90 天，每天登入的不重複會員數（網站需呼叫 `identify`，見「點擊與自訂事件」）。
+
+這三項由新的彙總表 `daily_page_devices`、`daily_logins` 提供，**只統計升級後收到的事件**；要補算舊資料請執行 `npm run db:rebuild-aggregates`。
 
 ### 3. 啟動服務（正式區）
 
@@ -606,6 +615,9 @@ npm run db:anonymize-ips
 - `GET /v1/reports/pages?site_id=s_demo`
 - `GET /v1/reports/clicks?site_id=s_demo`
 - `GET /v1/reports/sessions?site_id=s_demo&days=7` — 工作階段數、參與數／參與率、跳出率、每次工作階段瀏覽頁數、平均工作階段時長、平均互動時間（總計與每日）
+- `GET /v1/reports/devices/daily?site_id=s_demo&days=30` — 每日各裝置（PC、Mac、iPhone、iPad、Android 手機、Android 平板、其他）的頁面瀏覽數（`days` 1–90，沒有資料的日期補 0）
+- `GET /v1/reports/pages/devices?site_id=s_demo&date=YYYY-MM-DD&device=all` — 指定日期（預設今天）依**總停留時間**排名的前 20 頁，含瀏覽與平均停留；`device` 可為 `all`、`pc`、`mac`、`iphone`、`ipad`、`android_phone`、`android_tablet`、`other`；另回傳當天各裝置的瀏覽與停留合計
+- `GET /v1/reports/logins/daily?site_id=s_demo&days=30` — 每日不重覆登入數（`identify` 過的不重複會員代碼）
 - `GET /v1/reports/audience?site_id=s_demo&days=7` — 依**裝置類型、瀏覽器、作業系統、國家**分組的工作階段指標（一次回傳四組，各前 20 名）
 - `GET /v1/reports/acquisition?site_id=s_demo&days=7&dimension=channel` — 依流量來源分組的工作階段指標；`dimension` 可為 `channel`、`source_medium`、`source`、`medium`、`campaign`、`landing_page`
 

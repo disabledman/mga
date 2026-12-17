@@ -318,6 +318,31 @@ function initSchemaUnlocked(db: MgaDatabase): void {
     CREATE INDEX IF NOT EXISTS idx_daily_visitors_visitor
       ON daily_visitors(tenant_id, site_id, visitor_id, stat_date);
 
+    -- daily_page_devices: per-page views and engagement time by device_type/os per local day
+    -- (the device category is derived at query time, see deviceCategorySql).
+    CREATE TABLE IF NOT EXISTS daily_page_devices (
+      stat_date TEXT NOT NULL,
+      tenant_id TEXT NOT NULL,
+      site_id TEXT NOT NULL,
+      page_path TEXT NOT NULL,
+      device_type TEXT NOT NULL,
+      os TEXT NOT NULL,
+      view_count INTEGER NOT NULL DEFAULT 0,
+      engagement_ms INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (stat_date, tenant_id, site_id, page_path, device_type, os)
+    );
+
+    -- daily_logins: one row per identified (logged-in) user per active local day; user_hash is the
+    -- id the site passed to analytics('identify', ...).
+    CREATE TABLE IF NOT EXISTS daily_logins (
+      tenant_id TEXT NOT NULL,
+      site_id TEXT NOT NULL,
+      stat_date TEXT NOT NULL,
+      user_hash TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, site_id, stat_date, user_hash)
+    );
+    CREATE INDEX IF NOT EXISTS idx_daily_logins_user ON daily_logins(tenant_id, user_hash);
+
     -- sessions: one row per session (see sessions.ts). stat_date = local date of session start.
     CREATE TABLE IF NOT EXISTS sessions (
       tenant_id TEXT NOT NULL,

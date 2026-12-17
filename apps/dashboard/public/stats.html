@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MGA Dashboard · 統計</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header>
+    <div class="title-row">
+      <h1>MGA Analytics</h1>
+      <nav class="page-nav">
+        <a href="/" data-keep-site>總覽</a>
+        <a href="/stats.html" class="active" aria-current="page">統計</a>
+      </nav>
+    </div>
+    <p class="sub">
+      <label for="siteSelect">站台</label>
+      <select id="siteSelect"></select>
+      <span class="tenant">tenant <code id="tenantId"></code></span>
+    </p>
+    <p class="site-status" id="siteStatus" hidden></p>
+  </header>
+
+  <div class="filter-row" role="group" aria-label="圖表期間">
+    <span class="filter-label">期間</span>
+    <button type="button" class="chip" data-days="7">近 7 天</button>
+    <button type="button" class="chip active" data-days="30" aria-pressed="true">近 30 天</button>
+    <button type="button" class="chip" data-days="90">近 90 天</button>
+    <span class="filter-note">日期依站點時區 <span class="tz-name">Asia/Taipei</span></span>
+  </div>
+
+  <section class="panel">
+    <h2>每日瀏覽裝置比例</h2>
+    <p class="section-note">每天各裝置的頁面瀏覽占比（100% 堆疊）。滑鼠移到長條上可看次數與比例。</p>
+    <ul class="legend" id="deviceLegend"></ul>
+    <div class="chart-box">
+      <canvas id="deviceChart" role="img" aria-label="每日瀏覽裝置比例長條圖"></canvas>
+      <div class="chart-tooltip" id="deviceTooltip" hidden></div>
+    </div>
+    <details class="table-view">
+      <summary>表格檢視</summary>
+      <div class="table-scroll"><table id="deviceTable"></table></div>
+    </details>
+  </section>
+
+  <section class="panel">
+    <h2>每日每頁停留時間前 20 名</h2>
+    <p class="section-note">依當天<strong>總停留時間</strong>（頁面在前景的時間加總）排名。平均停留 = 總停留時間 ÷ 瀏覽。</p>
+    <div class="filter-row">
+      <button type="button" class="chip icon" id="dayPrev" aria-label="前一天">‹</button>
+      <input type="date" id="pageDate" aria-label="日期" />
+      <button type="button" class="chip icon" id="dayNext" aria-label="後一天">›</button>
+    </div>
+    <div class="filter-row" id="deviceFilter" role="group" aria-label="裝置"></div>
+    <div class="table-scroll">
+      <table id="pageDeviceTable">
+        <thead><tr><th class="num">#</th><th>頁面路徑</th><th>總停留時間</th><th class="num">瀏覽</th><th class="num">平均停留</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <p class="empty-note" id="pageDeviceEmpty" hidden>這一天沒有停留時間資料。</p>
+  </section>
+
+  <section class="panel">
+    <h2>每日不重覆登入數</h2>
+    <p class="section-note">每天有登入的不重複會員數。網站需在會員登入後（以及已登入狀態下每次載入頁面時）呼叫 <code>analytics('identify', 會員代碼)</code>，並在 SDK 設定 <code>allowIdentify: true</code>；使用者需已同意追蹤。</p>
+    <div class="chart-box">
+      <canvas id="loginChart" role="img" aria-label="每日不重覆登入數長條圖"></canvas>
+      <div class="chart-tooltip" id="loginTooltip" hidden></div>
+    </div>
+    <details class="table-view">
+      <summary>表格檢視</summary>
+      <div class="table-scroll"><table id="loginTable"></table></div>
+    </details>
+  </section>
+
+  <script src="/common.js"></script>
+  <script src="/stats.js"></script>
+</body>
+</html>

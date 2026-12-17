@@ -1,8 +1,12 @@
 import { withTransaction, type MgaDatabase } from './db.js';
 import { localDate, normalizeTimeZone } from './time.js';
 import {
+  DAILY_LOGIN_INSERT_SQL,
+  identifiedUser,
   PAGE_DAILY_UPSERT_SQL,
+  PAGE_DEVICE_UPSERT_SQL,
   pageDailyContribution,
+  pageDeviceContribution,
   prepareSessionUpsert,
   sessionUpsertParams,
 } from './sessions.js';
@@ -72,6 +76,8 @@ export function rebuildDailyAggregates(db: MgaDatabase): {
   visitor_rows: number;
   daily_visitor_rows: number;
   session_rows: number;
+  page_device_rows: number;
+  daily_login_rows: number;
   skipped_link_page_views: number;
 } {
   const sites = db.prepare(`SELECT site_id, timezone FROM analytics_sites`).all() as {
@@ -110,6 +116,8 @@ export function rebuildDailyAggregates(db: MgaDatabase): {
     country_code: string | null;
   }[];
   const dailyVisitors = new Set<string>();
+  const pageDevices = new Map<string, { views: number; engagement_ms: number }>();
+  const dailyLogins = new Set<string>();
 
   for (const r of rows) {
     events += 1;
@@ -126,6 +134,17 @@ export function rebuildDailyAggregates(db: MgaDatabase): {
       if (!acc) pv.set(key, { ...pageC });
       else for (const k of Object.keys(pageC) as (keyof typeof pageC)[]) acc[k] += pageC[k];
     }
+
+    const devC = pageDeviceContribution(r);
+    if (devC) {
+      const key = JSON.stringify([date, r.tenant_id, r.site_id, r.page_path, devC.device_type, devC.os]);
+      const acc = pageDevices.get(key) ?? { views: 0, engagement_ms: 0 };
+      acc.views += devC.views;
+      acc.engagement_ms += devC.engagement_ms;
+      pageDevices.set(key, acc);
+    }
+    const user = identifiedUser(r.properties_json);
+    if (user) dailyLogins.add(JSON.stringify([r.tenant_id, r.site_id, date, user]));
 
     const hourKey = JSON.stringify([utcStatHour(r.event_time_utc), r.tenant_id, r.site_id]);
     const h = hourly.get(hourKey) ?? { pv: 0, cl: 0, cu: 0 };
@@ -165,6 +184,18 @@ export function rebuildDailyAggregates(db: MgaDatabase): {
     db.exec(`DELETE FROM daily_visitors`);
     db.exec(`DELETE FROM visitors`);
     db.exec(`DELETE FROM sessions`);
+    db.exec(`DELETE FROM daily_page_devices`);
+    db.exec(`DELETE FROM daily_logins`);
+    const insertPageDevice = db.prepare(PAGE_DEVICE_UPSERT_SQL);
+    for (const [key, c] of pageDevices) {
+      const [d, t, s, p, device_type, os] = JSON.parse(key) as string[];
+      insertPageDevice.run({ stat_date: d, tenant_id: t, site_id: s, page_path: p, device_type, os, ...c });
+    }
+    const insertLogin = db.prepare(DAILY_LOGIN_INSERT_SQL);
+    for (const key of dailyLogins) {
+      const [t, s, d, u] = JSON.parse(key) as string[];
+      insertLogin.run({ tenant_id: t, site_id: s, stat_date: d, user_hash: u });
+    }
     for (const r of rows) {
       upsertSession.run(
         sessionUpsertParams(r, tzBySite.get(r.site_id) ?? normalizeTimeZone(undefined))
@@ -209,6 +240,8 @@ export function rebuildDailyAggregates(db: MgaDatabase): {
     session_rows: Number(
       (db.prepare(`SELECT COUNT(*) AS c FROM sessions`).get() as { c: number }).c
     ),
+    page_device_rows: pageDevices.size,
+    daily_login_rows: dailyLogins.size,
     skipped_link_page_views: skipped,
   };
 }

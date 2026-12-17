@@ -36,13 +36,15 @@ export interface PurgeResult {
   deleted_daily_visitors: number;
   deleted_visitors: number;
   deleted_sessions: number;
+  deleted_daily_logins: number;
   deleted_dlq: number;
   wal_checkpoint: 'truncated' | 'busy';
 }
 
 /**
  * Retention cleanup (run daily by the Writer, or `npm run maintenance:purge`):
- * - event_raw, daily_visitors, visitors older than MGA_RETENTION_DAYS (default 395)
+ * - event_raw, daily_visitors, visitors, sessions, daily_logins older than MGA_RETENTION_DAYS
+ *   (default 395)
  * - DLQ rows older than MGA_DLQ_RETENTION_DAYS (default 30; 0 keeps them forever)
  * - queue rows older than retention (never delivered in over a year)
  * then truncates the WAL if no reader is holding it. Freed pages are reused by SQLite, so the
@@ -64,6 +66,10 @@ export async function purgeExpiredEvents(
   ]);
   const deleted_visitors = await deleteInChunks(db, 'visitors', 'last_seen_utc < ?', [cutoffIso]);
   const deleted_sessions = await deleteInChunks(db, 'sessions', 'start_utc < ?', [cutoffIso]);
+  // Logged-in user ids are personal data too.
+  const deleted_daily_logins = await deleteInChunks(db, 'daily_logins', 'stat_date < ?', [
+    cutoffIso.slice(0, 10),
+  ]);
   const deleted_queue = await deleteInChunks(db, 'event_queue', 'created_at < ?', [cutoffSql]);
 
   let deleted_dlq = 0;
@@ -92,6 +98,7 @@ export async function purgeExpiredEvents(
     deleted_daily_visitors,
     deleted_visitors,
     deleted_sessions,
+    deleted_daily_logins,
     deleted_dlq,
     wal_checkpoint,
   };

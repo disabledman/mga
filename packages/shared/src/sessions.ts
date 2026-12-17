@@ -153,6 +153,48 @@ export const PAGE_DAILY_UPSERT_SQL = `
     scroll_90     = scroll_90 + excluded.scroll_90
 `;
 
+/** daily_page_devices: the views/engagement part of pageDailyContribution, keyed by device. */
+export const PAGE_DEVICE_UPSERT_SQL = `
+  INSERT INTO daily_page_devices (
+    stat_date, tenant_id, site_id, page_path, device_type, os, view_count, engagement_ms
+  ) VALUES (
+    @stat_date, @tenant_id, @site_id, @page_path, @device_type, @os, @views, @engagement_ms
+  )
+  ON CONFLICT(stat_date, tenant_id, site_id, page_path, device_type, os) DO UPDATE SET
+    view_count    = view_count + excluded.view_count,
+    engagement_ms = engagement_ms + excluded.engagement_ms
+`;
+
+/** Views + engagement of one event for daily_page_devices, or null when it adds neither. */
+export function pageDeviceContribution(
+  ev: SessionEventInput
+): { device_type: string; os: string; views: number; engagement_ms: number } | null {
+  const c = pageDailyContribution(ev);
+  if (!c || (c.views === 0 && c.engagement_ms === 0)) return null;
+  return { device_type: ev.device_type || '', os: ev.os || '', views: c.views, engagement_ms: c.engagement_ms };
+}
+
+/**
+ * The logged-in user's id on an event: properties.identified_user_hash, set by the SDK after
+ * analytics('identify', id) (requires allowIdentify and consent). Null when absent.
+ */
+export function identifiedUser(propertiesJson: string | null | undefined): string | null {
+  if (!propertiesJson) return null;
+  try {
+    const v = (JSON.parse(propertiesJson) as { identified_user_hash?: unknown }).identified_user_hash;
+    if (typeof v !== 'string' && typeof v !== 'number') return null;
+    const id = String(v).trim().slice(0, 64);
+    return id || null;
+  } catch {
+    return null;
+  }
+}
+
+export const DAILY_LOGIN_INSERT_SQL = `
+  INSERT OR IGNORE INTO daily_logins (tenant_id, site_id, stat_date, user_hash)
+  VALUES (@tenant_id, @site_id, @stat_date, @user_hash)
+`;
+
 export function prepareSessionUpsert(db: MgaDatabase) {
   return db.prepare(SESSION_UPSERT_SQL);
 }

@@ -8,7 +8,13 @@
 </head>
 <body>
   <header>
-    <h1>MGA Analytics</h1>
+    <div class="title-row">
+      <h1>MGA Analytics</h1>
+      <nav class="page-nav">
+        <a href="/" class="active" aria-current="page">總覽</a>
+        <a href="/stats.html" data-keep-site>統計</a>
+      </nav>
+    </div>
     <p class="sub">
       <label for="siteSelect">站台</label>
       <select id="siteSelect"></select>
@@ -80,6 +86,7 @@
     <p class="section-note">最新 20 筆事件（不限天數，依時間由新到舊）</p>
     <table id="recent"><thead><tr><th>時間</th><th>事件</th><th>路徑</th><th>Track</th><th>國家</th><th>IP</th></tr></thead><tbody></tbody></table>
   </section>
+  <script src="/common.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

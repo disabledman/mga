@@ -69,3 +69,28 @@ export function parseUserAgent(ua: string | null | undefined, deviceHint?: strin
 
   return { device_type, browser, os };
 }
+
+/**
+ * Device categories for reports (PC, Mac, iPhone, iPad, Android phone/tablet), derived from the
+ * stored device_type + os at query time, so the rule can change without rewriting history.
+ * Order is the display (and chart color) order.
+ */
+export const DEVICE_CATEGORIES = ['pc', 'mac', 'iphone', 'ipad', 'android_phone', 'android_tablet', 'other'] as const;
+export type DeviceCategory = (typeof DEVICE_CATEGORIES)[number];
+
+export function isDeviceCategory(value: unknown): value is DeviceCategory {
+  return typeof value === 'string' && (DEVICE_CATEGORIES as readonly string[]).includes(value);
+}
+
+/** SQL expression mapping device_type/os columns to a DeviceCategory (columns are trusted names). */
+export function deviceCategorySql(deviceCol = 'device_type', osCol = 'os'): string {
+  return `CASE
+    WHEN ${deviceCol} = 'desktop' AND ${osCol} = 'windows' THEN 'pc'
+    WHEN ${deviceCol} = 'desktop' AND ${osCol} = 'macos' THEN 'mac'
+    WHEN ${deviceCol} = 'mobile' AND ${osCol} = 'ios' THEN 'iphone'
+    WHEN ${deviceCol} = 'tablet' AND ${osCol} IN ('ipados', 'ios') THEN 'ipad'
+    WHEN ${deviceCol} = 'mobile' AND ${osCol} = 'android' THEN 'android_phone'
+    WHEN ${deviceCol} = 'tablet' AND ${osCol} = 'android' THEN 'android_tablet'
+    ELSE 'other'
+  END`;
+}

@@ -78,3 +78,54 @@ code { background: #2a3548; padding: 0.1em 0.35em; border-radius: 4px; }
 .chart-tooltip[hidden] { display: none; }
 
 h3 { font-size: 1rem; margin: 0 0 0.5rem; color: #c9d4e3; }
+
+/* Page navigation (總覽 / 統計) */
+.title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1.25rem; margin-bottom: 0.25rem; }
+.title-row h1 { margin: 0; }
+.page-nav { display: flex; gap: 0.25rem; }
+.page-nav a {
+  color: #c9d4e3; text-decoration: none; padding: 0.35rem 0.9rem; border-radius: 6px;
+  border: 1px solid #2d3a4d; background: #1a2332; font-size: 0.95rem;
+}
+.page-nav a:hover { border-color: #4a9eff; }
+.page-nav a.active { background: #4a9eff; border-color: #4a9eff; color: #0f1419; font-weight: 600; }
+
+/* Statistics page */
+.panel { background: #1a2332; border-radius: 8px; padding: 1rem 1rem 0.75rem; margin-bottom: 1.5rem; }
+.panel h2 { margin-top: 0; }
+.panel table { background: transparent; }
+.filter-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin: 0 0 1rem; }
+.filter-label { color: #8b9cb3; margin-right: 0.25rem; }
+.filter-note { color: #8b9cb3; font-size: 0.85rem; margin-left: 0.5rem; }
+.chip {
+  display: inline-flex; align-items: center; gap: 0.35rem;
+  background: #0f1419; color: #c9d4e3; border: 1px solid #2d3a4d; border-radius: 999px;
+  padding: 0.3rem 0.8rem; font: inherit; font-size: 0.88rem; cursor: pointer;
+}
+.chip:hover { border-color: #4a9eff; }
+.chip.active { border-color: #4a9eff; background: #16304f; color: #e7ecf3; }
+.chip.icon { padding: 0.3rem 0.65rem; }
+.chip:disabled { opacity: 0.4; cursor: default; }
+.filter-row input[type='date'] {
+  background: #0f1419; color: #e7ecf3; border: 1px solid #2d3a4d; border-radius: 6px;
+  padding: 0.3rem 0.5rem; font: inherit; color-scheme: dark;
+}
+.legend { list-style: none; display: flex; flex-wrap: wrap; gap: 0.35rem 1rem; padding: 0; margin: 0 0 0.75rem; color: #c9d4e3; font-size: 0.88rem; }
+.legend li { display: inline-flex; align-items: center; gap: 0.35rem; }
+.swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; flex: none; }
+.chart-box { position: relative; width: 100%; }
+.chart-box canvas { display: block; }
+.chart-box .chart-tooltip { transform: translate(-50%, 0); white-space: nowrap; }
+.chart-tooltip .swatch { margin-right: 0.3rem; }
+.table-view { margin-top: 0.75rem; }
+.table-view summary { color: #8b9cb3; cursor: pointer; font-size: 0.88rem; }
+.table-scroll { overflow-x: auto; }
+td.num, th.num { text-align: right; white-space: nowrap; }
+.muted { color: #8b9cb3; }
+td.path { word-break: break-all; min-width: 9rem; }
+/* Narrow screens: keep columns readable and scroll the table sideways instead. */
+#pageDeviceTable { min-width: 36rem; }
+td.bar-cell { position: relative; min-width: 9rem; white-space: nowrap; }
+td.bar-cell span:last-child { position: relative; }
+.inline-bar { position: absolute; left: 0.5rem; top: 50%; height: 60%; transform: translateY(-50%); max-width: calc(100% - 1rem); border-radius: 0 4px 4px 0; opacity: 0.35; }
+.empty-note { color: #8b9cb3; margin: 0.5rem 0 0; }

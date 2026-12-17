@@ -2,6 +2,9 @@ import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import {
   addDays,
+  DEVICE_CATEGORIES,
+  deviceCategorySql,
+  isDeviceCategory,
   ENGAGED_SQL,
   getDlqCount,
   getProcessingDepth,
@@ -502,6 +505,147 @@ app.get('/v1/reports/audience', async (request) => {
     breakdowns[col] = rows.map((r) => ({ value: r.value, ...sessionMetrics(r) }));
   }
   return { tenant_id: tenantId, site_id, timezone: timeZone, since, ...breakdowns };
+});
+
+/** Every local date from `since` through today, so charts show days without data as 0. */
+function datesFrom(since: string, timeZone: string): string[] {
+  const today = siteToday(timeZone);
+  const out: string[] = [];
+  for (let d = since; d <= today && out.length < 400; d = addDays(d, 1)) out.push(d);
+  return out;
+}
+
+const DEVICE_SQL = deviceCategorySql('device_type', 'os');
+
+/**
+ * Daily page views by device category (PC, Mac, iPhone, iPad, Android phone/tablet, other),
+ * for the share-per-day chart. days: 1–90, default 30.
+ */
+app.get('/v1/reports/devices/daily', async (request) => {
+  const tenantId = requireTenant(request);
+  const { site_id, days } = request.query as { site_id: string /* validated by preHandler */; days?: string };
+  const timeZone = getSiteTimeZone(db, site_id);
+  const since = windowStart(timeZone, String(Math.min(Number(days ?? 30) || 30, 90)));
+  const rows = db
+    .prepare(
+      `SELECT stat_date, ${DEVICE_SQL} AS device, SUM(view_count) AS views
+       FROM daily_page_devices
+       WHERE tenant_id = ? AND site_id = ? AND stat_date >= ?
+       GROUP BY stat_date, device`
+    )
+    .all(tenantId, site_id, since) as { stat_date: string; device: string; views: number }[];
+  const byDate = new Map<string, Record<string, number>>();
+  for (const r of rows) {
+    const m = byDate.get(r.stat_date) ?? {};
+    m[r.device] = Number(r.views);
+    byDate.set(r.stat_date, m);
+  }
+  return {
+    tenant_id: tenantId,
+    site_id,
+    timezone: timeZone,
+    since,
+    devices: DEVICE_CATEGORIES,
+    daily: datesFrom(since, timeZone).map((date) => {
+      const m = byDate.get(date) ?? {};
+      const views = Object.fromEntries(DEVICE_CATEGORIES.map((d) => [d, m[d] ?? 0]));
+      return { date, total: Object.values(views).reduce((a, b) => a + b, 0), views };
+    }),
+  };
+});
+
+/**
+ * Top 20 pages of one local day by total engagement (foreground) time, optionally for one
+ * device category. Also returns per-device totals for that day (for the filter buttons).
+ */
+app.get('/v1/reports/pages/devices', async (request, reply) => {
+  const tenantId = requireTenant(request);
+  const { site_id, date: dateParam, device } = request.query as {
+    site_id: string /* validated by preHandler */;
+    date?: string;
+    device?: string;
+  };
+  const timeZone = getSiteTimeZone(db, site_id);
+  let date: string;
+  try {
+    date = parseReportDate(dateParam, timeZone);
+  } catch {
+    return reply.code(400).send({ error: 'invalid_date' });
+  }
+  const filter = device && device !== 'all' ? device : null;
+  if (filter && !isDeviceCategory(filter)) {
+    return reply.code(400).send({ error: 'invalid_device', allowed: ['all', ...DEVICE_CATEGORIES] });
+  }
+  const pages = db
+    .prepare(
+      `SELECT page_path, SUM(view_count) AS views, SUM(engagement_ms) AS engagement_ms
+       FROM daily_page_devices
+       WHERE tenant_id = ? AND site_id = ? AND stat_date = ?
+         ${filter ? `AND ${DEVICE_SQL} = ?` : ''}
+       GROUP BY page_path
+       HAVING SUM(engagement_ms) > 0
+       ORDER BY engagement_ms DESC, views DESC, page_path
+       LIMIT 20`
+    )
+    .all(...[tenantId, site_id, date, ...(filter ? [filter] : [])]) as {
+    page_path: string;
+    views: number;
+    engagement_ms: number;
+  }[];
+  const totals = db
+    .prepare(
+      `SELECT ${DEVICE_SQL} AS device, SUM(view_count) AS views, SUM(engagement_ms) AS engagement_ms
+       FROM daily_page_devices
+       WHERE tenant_id = ? AND site_id = ? AND stat_date = ?
+       GROUP BY device`
+    )
+    .all(tenantId, site_id, date) as { device: string; views: number; engagement_ms: number }[];
+  const byDevice = new Map(totals.map((t) => [t.device, t]));
+  return {
+    tenant_id: tenantId,
+    site_id,
+    timezone: timeZone,
+    date,
+    device: filter ?? 'all',
+    pages: pages.map((p) => ({
+      page_path: p.page_path,
+      engagement_ms: Number(p.engagement_ms),
+      views: Number(p.views),
+      // Average per view; 0 views means engagement from a page view on an earlier day.
+      avg_engagement_ms: p.views > 0 ? Math.round(Number(p.engagement_ms) / Number(p.views)) : null,
+    })),
+    device_totals: DEVICE_CATEGORIES.map((d) => ({
+      device: d,
+      views: Number(byDevice.get(d)?.views ?? 0),
+      engagement_ms: Number(byDevice.get(d)?.engagement_ms ?? 0),
+    })),
+  };
+});
+
+/**
+ * Distinct logged-in users per local day: users the site identified with
+ * analytics('identify', id). days: 1–90, default 30.
+ */
+app.get('/v1/reports/logins/daily', async (request) => {
+  const tenantId = requireTenant(request);
+  const { site_id, days } = request.query as { site_id: string /* validated by preHandler */; days?: string };
+  const timeZone = getSiteTimeZone(db, site_id);
+  const since = windowStart(timeZone, String(Math.min(Number(days ?? 30) || 30, 90)));
+  const rows = db
+    .prepare(
+      `SELECT stat_date, COUNT(*) AS users FROM daily_logins
+       WHERE tenant_id = ? AND site_id = ? AND stat_date >= ?
+       GROUP BY stat_date`
+    )
+    .all(tenantId, site_id, since) as { stat_date: string; users: number }[];
+  const byDate = new Map(rows.map((r) => [r.stat_date, Number(r.users)]));
+  return {
+    tenant_id: tenantId,
+    site_id,
+    timezone: timeZone,
+    since,
+    daily: datesFrom(since, timeZone).map((date) => ({ date, users: byDate.get(date) ?? 0 })),
+  };
 });
 
 app.get('/v1/reports/hourly', async (request) => {

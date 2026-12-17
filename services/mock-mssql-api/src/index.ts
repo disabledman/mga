@@ -5,8 +5,12 @@ import {
   getSiteTimeZone,
   initSchema,
   isCountableVisitor,
+  DAILY_LOGIN_INSERT_SQL,
+  identifiedUser,
   PAGE_DAILY_UPSERT_SQL,
+  PAGE_DEVICE_UPSERT_SQL,
   pageDailyContribution,
+  pageDeviceContribution,
   prepareSessionUpsert,
   sessionUpsertParams,
   isLegacyLinkPageView,
@@ -47,6 +51,10 @@ const insertEvent = db.prepare(`
 
 // Views, per-page engagement time and scroll thresholds (see pageDailyContribution).
 const upsertPageDaily = db.prepare(PAGE_DAILY_UPSERT_SQL);
+// Same per page, split by device_type/os (daily page engagement by device).
+const upsertPageDevice = db.prepare(PAGE_DEVICE_UPSERT_SQL);
+// Distinct logged-in users per local day (analytics('identify', ...)).
+const insertDailyLogin = db.prepare(DAILY_LOGIN_INSERT_SQL);
 
 const upsertClick = db.prepare(`
   INSERT INTO daily_clicks (stat_date, tenant_id, site_id, track_id, click_count)
@@ -141,6 +149,22 @@ function aggregateEvent(ev: MssqlEventDto): void {
       page_path: ev.page_path as string,
       ...pageContribution,
     });
+  }
+
+  const deviceContribution = pageDeviceContribution(ev);
+  if (deviceContribution) {
+    upsertPageDevice.run({
+      stat_date: date,
+      tenant_id: ev.tenant_id,
+      site_id: ev.site_id,
+      page_path: ev.page_path as string,
+      ...deviceContribution,
+    });
+  }
+
+  const user = identifiedUser(ev.properties_json);
+  if (user) {
+    insertDailyLogin.run({ tenant_id: ev.tenant_id, site_id: ev.site_id, stat_date: date, user_hash: user });
   }
 
   const trackId = resolveAggregateTrackId(ev.track_id, ev.properties_json);
@@ -257,6 +281,19 @@ app.delete('/internal/analytics/visitors/:visitorId', async (request, reply) => 
   const args = [anon, scope.tenantId, scope.visitorId];
   let changes = 0;
   await withTransactionAsync(db, () => {
+    // Login rollup is keyed by the site's user id, which only this visitor's events carry: read
+    // those ids before properties_json is cleared, and give each its own random replacement.
+    const users = db
+      .prepare(
+        `SELECT DISTINCT json_extract(properties_json, '$.identified_user_hash') AS u
+         FROM event_raw WHERE tenant_id = ? AND visitor_id = ? AND properties_json IS NOT NULL`
+      )
+      .all(scope.tenantId, scope.visitorId) as { u: unknown }[];
+    const renameLogin = db.prepare(`UPDATE daily_logins SET user_hash = ? WHERE tenant_id = ? AND user_hash = ?`);
+    for (const { u } of users) {
+      if (u === null || u === undefined || u === '') continue;
+      renameLogin.run('deleted-' + randomUUID().replace(/-/g, ''), scope.tenantId, String(u).trim().slice(0, 64));
+    }
     changes = Number(
       db
         .prepare(
