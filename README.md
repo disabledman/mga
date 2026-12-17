@@ -138,30 +138,7 @@ npm run db:reset         # 清空全部分析資料後重建 DB（需先停 dev/
 | 外連 | `<a href="https://..." data-track="demo_outbound">`（需 `outboundLinks: true`） |
 | 排除不追蹤 | 元素加 `class="no-track"` |
 | 自訂事件 | `analytics('track', 'event_name', { track_id: '...' }); analytics('flush');` |
-| 會員登入（統計頁「每日不重覆登入數」） | `init` 設 `allowIdentify: true`；登入後呼叫 `analytics('identify', 會員代碼)`，登出呼叫 `analytics('identify', null)`。見下方「會員登入」 |
-
-#### 會員登入（`identify`）
-
-- **何時呼叫**：登入成功時、已登入狀態下每次載入頁面時（代碼只存在頁面記憶體，重新整理就消失）、登出時傳 `null`。
-- **同意前也可以呼叫**：代碼先記在頁面記憶體（不寫 Cookie、不送出）；使用者同意後，同意前暫存的事件與之後的事件會自動帶上代碼，不必再呼叫一次。`init` 之前呼叫（SDK 尚未載入、指令在佇列中）也有效。
-- **拒絕追蹤或 `opt_out`** 會清除代碼；之後再同意需重新呼叫 `identify`。
-- `allowIdentify` 未開時代碼不會送出。最長 64 字元；`null`、`undefined`、空字串為登出，數字會轉成字串，其他型別忽略。
-- 建議傳雜湊過的會員代碼，不要傳 Email 或手機號碼；會員 ID 是流水號時，最好由後端以伺服器端密鑰（HMAC）產生代碼。
-
-Vue 3 + Pinia 範例（登入、登出、已登入狀態下開站都會同步）：
-
-```ts
-// src/analytics.ts
-export async function identifyMember(memberId: string | number | null) {
-  const w = window as Window & { analytics?: (...args: unknown[]) => void };
-  if (memberId == null || memberId === '') return w.analytics?.('identify', null);
-  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('mga:' + memberId));
-  w.analytics?.('identify', [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join(''));
-}
-
-// App.vue 或 main.ts
-watch(() => auth.user?.id ?? null, (id) => void identifyMember(id), { immediate: true });
-```
+| 會員登入（統計頁「每日不重覆登入數」） | `init` 設 `allowIdentify: true`；登入後呼叫 `analytics('identify', 會員代碼)`，登出呼叫 `analytics('identify', null)`。呼叫時機、隱私注意事項與 Vue 範例見 [docs/sdk-integration.md](docs/sdk-integration.md) |
 
 #### 3. `init` 選項摘要
 
@@ -311,7 +288,7 @@ Dashboard 頂端有**站台選單**，列出 `MGA_DASHBOARD_API_KEY` 所屬 tena
 
 - **每日瀏覽裝置比例**：近 7 / 30 / 90 天，每天各裝置頁面瀏覽的 100% 堆疊長條圖（滑鼠移入看次數與比例，可展開表格）。裝置由 `device_type` + `os` 組合：PC（Windows 桌機）、Mac、iPhone、iPad、Android 手機、Android 平板、其他。
 - **每日每頁停留時間前 20 名**：選日期（‹ › 切換前後一天），依當天總停留時間排名，可用裝置按鈕篩選。
-- **每日不重覆登入數**：近 7 / 30 / 90 天，每天登入的不重複會員數（網站需呼叫 `identify`，見「點擊與自訂事件」）。
+- **每日不重覆登入數**：近 7 / 30 / 90 天，每天登入的不重複會員數（網站需呼叫 `identify`，見 [docs/sdk-integration.md](docs/sdk-integration.md)）。
 
 這三項由新的彙總表 `daily_page_devices`、`daily_logins` 提供，**只統計升級後收到的事件**；要補算舊資料請執行 `npm run db:rebuild-aggregates`。
 

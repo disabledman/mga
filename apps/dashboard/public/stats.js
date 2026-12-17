@@ -1,7 +1,6 @@
 // Statistics page: daily device share, top pages by engagement per device, daily logins.
-// Needs common.js (site picker, api()).
-
-const STATS_REFRESH_MS = 60000;
+// Needs common.js (site picker, api()). Loads once when opened (and again when the site, range,
+// date or device filter changes); no periodic refresh.
 
 // Fixed device order = fixed color slot (color follows the device, never its rank).
 // Categorical palette, dark steps, validated against the panel surface #1a2332.
@@ -349,21 +348,13 @@ function reportError(e) {
   console.error(e);
 }
 
-let statsTimer = null;
-let statsRun = 0;
-
-async function refreshStats() {
+async function loadStats() {
   if (!siteId) return;
-  // Only the latest run schedules the next one (a site switch starts a new run mid-flight).
-  const run = ++statsRun;
-  clearTimeout(statsTimer);
   try {
     await Promise.all([loadDevices(), loadPages(), loadLogins()]);
     document.body.classList.remove('switching');
   } catch (e) {
     reportError(e);
-  } finally {
-    if (run === statsRun && !document.hidden) statsTimer = setTimeout(refreshStats, STATS_REFRESH_MS);
   }
 }
 
@@ -371,7 +362,7 @@ function onSiteChange() {
   // Another site: its own "today".
   pageDate = null;
   siteToday = null;
-  refreshStats();
+  loadStats();
 }
 
 document.querySelectorAll('[data-days]').forEach(function (btn) {
@@ -415,12 +406,7 @@ window.addEventListener('resize', function () {
   }, 150);
 });
 
-document.addEventListener('visibilitychange', function () {
-  if (document.hidden) clearTimeout(statsTimer);
-  else refreshStats();
-});
-
 renderDeviceLegend();
 loadSites(onSiteChange).then(function (ok) {
-  if (ok) refreshStats();
+  if (ok) loadStats();
 }, siteLoadFailed);
