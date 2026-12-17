@@ -9,7 +9,7 @@
     "apps/*"
   ],
   "engines": {
-    "node": ">=22.9.0"
+    "node": ">=24.0.0"
   },
   "scripts": {
     "build": "npm run build --workspaces --if-present",

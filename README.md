@@ -21,7 +21,7 @@ Query API :7100  →  Dashboard :7808
 
 ## 快速開始
 
-需要 **Node.js ≥ 22.9**（內建 `node:sqlite`，無需 Visual Studio / `better-sqlite3` 編譯）。若用 nvm：
+需要 **Node.js ≥ 24**（內建 `node:sqlite`，無需 Visual Studio / `better-sqlite3` 編譯）。若用 nvm：
 
 ```bash
 nvm use
