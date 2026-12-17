@@ -39,6 +39,28 @@
     </section>
   </div>
   <section>
+    <h2>裝置與地區（近 7 天）</h2>
+    <p class="section-note">依工作階段統計；裝置／瀏覽器／作業系統由伺服器解析 User-Agent；國家需前端有 CDN（如 Cloudflare）提供 Geo Header，否則顯示「未知」</p>
+    <div class="grid">
+    <section>
+      <h3>裝置類型</h3>
+      <table id="audDevice"><thead><tr><th>裝置類型</th><th>工作階段</th><th>使用者</th><th>參與率</th></tr></thead><tbody></tbody></table>
+    </section>
+    <section>
+      <h3>國家</h3>
+      <table id="audCountry"><thead><tr><th>國家</th><th>工作階段</th><th>使用者</th><th>參與率</th></tr></thead><tbody></tbody></table>
+    </section>
+    <section>
+      <h3>瀏覽器</h3>
+      <table id="audBrowser"><thead><tr><th>瀏覽器</th><th>工作階段</th><th>使用者</th><th>參與率</th></tr></thead><tbody></tbody></table>
+    </section>
+    <section>
+      <h3>作業系統</h3>
+      <table id="audOs"><thead><tr><th>作業系統</th><th>工作階段</th><th>使用者</th><th>參與率</th></tr></thead><tbody></tbody></table>
+    </section>
+    </div>
+  </section>
+  <section>
     <h2>頁面 Top</h2>
     <p class="section-note">近 7 天累計（含今日，依站點時區 <span class="tz-name">Asia/Taipei</span> 日曆日彙總）。平均互動時間 = 該頁前景停留總時間 ÷ 瀏覽；捲動 90% = 捲到頁面 90% 的瀏覽比例（無法捲動的短頁不計）；離開率 = 在此頁結束工作階段 ÷ 瀏覽</p>
     <table id="pages"><thead><tr><th>路徑</th><th>瀏覽</th><th>進入</th><th>平均互動時間</th><th>捲動 90%</th><th>離開率</th></tr></thead><tbody></tbody></table>

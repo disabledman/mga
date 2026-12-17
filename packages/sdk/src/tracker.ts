@@ -172,11 +172,18 @@ function canSend(): boolean {
   return consent !== 'denied';
 }
 
+/**
+ * Rough client-side hints only: the collector re-parses the User-Agent header it receives and
+ * overrides browser / os / device_type. The one thing only the client can see is iPadOS 13+,
+ * which sends a desktop Mac UA: a "Mac" with a touch screen is reported as a tablet.
+ */
 function parseUa(): { device_type: string; browser: string; os: string } {
   const ua = navigator.userAgent;
+  const isIpadOs =
+    /Macintosh/.test(ua) && typeof navigator.maxTouchPoints === 'number' && navigator.maxTouchPoints > 1;
   let device_type = 'desktop';
-  if (/Mobi|Android/i.test(ua)) device_type = 'mobile';
-  else if (/Tablet|iPad/i.test(ua)) device_type = 'tablet';
+  if (isIpadOs || /Tablet|iPad/i.test(ua)) device_type = 'tablet';
+  else if (/Mobi|Android|iPhone/i.test(ua)) device_type = 'mobile';
 
   let browser = 'unknown';
   if (/Edg\//i.test(ua)) browser = 'edge';
@@ -185,10 +192,10 @@ function parseUa(): { device_type: string; browser: string; os: string } {
   else if (/Safari\//i.test(ua)) browser = 'safari';
 
   let os = 'unknown';
-  if (/Windows/i.test(ua)) os = 'windows';
-  else if (/Mac OS/i.test(ua)) os = 'macos';
+  if (/iPhone|iPad|iPod/i.test(ua) || isIpadOs) os = 'ios'; // before Mac: iOS UAs say "like Mac OS X"
+  else if (/Windows/i.test(ua)) os = 'windows';
   else if (/Android/i.test(ua)) os = 'android';
-  else if (/iPhone|iPad/i.test(ua)) os = 'ios';
+  else if (/Mac OS/i.test(ua)) os = 'macos';
   else if (/Linux/i.test(ua)) os = 'linux';
 
   return { device_type, browser, os };

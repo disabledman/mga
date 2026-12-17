@@ -130,6 +130,56 @@ const CHANNEL_LABELS = {
   Unassigned: '未分類',
 };
 
+const DEVICE_LABELS = { desktop: '桌機', mobile: '手機', tablet: '平板' };
+const BROWSER_LABELS = {
+  chrome: 'Chrome', safari: 'Safari', edge: 'Edge', firefox: 'Firefox', opera: 'Opera',
+  samsung: 'Samsung Internet', yandex: 'Yandex', vivaldi: 'Vivaldi', uc: 'UC Browser',
+  line: 'LINE 內建瀏覽器', facebook: 'Facebook 內建瀏覽器', instagram: 'Instagram 內建瀏覽器',
+  wechat: 'WeChat 內建瀏覽器', other: '其他', unknown: '其他',
+};
+const OS_LABELS = {
+  windows: 'Windows', macos: 'macOS', ios: 'iOS', ipados: 'iPadOS', android: 'Android',
+  linux: 'Linux', chromeos: 'ChromeOS', other: '其他', unknown: '其他',
+};
+let regionNames = null;
+try {
+  regionNames = new Intl.DisplayNames(['zh-Hant'], { type: 'region' });
+} catch (e) {
+  regionNames = null;
+}
+
+function countryLabel(code) {
+  if (!code || code === '(not set)') return '未知';
+  try {
+    return regionNames ? regionNames.of(code) + '（' + code + '）' : code;
+  } catch (e) {
+    return code;
+  }
+}
+
+function audienceLabel(dim, value) {
+  if (value === '(not set)') return dim === 'country' ? '未知' : '未知';
+  if (dim === 'device_type') return DEVICE_LABELS[value] || value;
+  if (dim === 'browser') return BROWSER_LABELS[value] || value;
+  if (dim === 'os') return OS_LABELS[value] || value;
+  return countryLabel(value);
+}
+
+function fillAudience(selector, dim, rows) {
+  fillTable(
+    document.querySelector(selector + ' tbody'),
+    (rows || []).map(function (r) {
+      return {
+        name: audienceLabel(dim, r.value),
+        sessions: r.sessions,
+        users: r.users,
+        engagement: r.engagement_rate_pct.toFixed(1) + '%',
+      };
+    }),
+    ['name', 'sessions', 'users', 'engagement']
+  );
+}
+
 function formatDuration(sec) {
   const s = Math.round(Number(sec) || 0);
   const m = Math.floor(s / 60);
@@ -350,6 +400,12 @@ async function refresh() {
       }),
       ['sm', 'sessions', 'bounce', 'time']
     );
+
+    const audience = await api('/audience?site_id=s_demo&days=7');
+    fillAudience('#audDevice', 'device_type', audience.device_type);
+    fillAudience('#audCountry', 'country', audience.country);
+    fillAudience('#audBrowser', 'browser', audience.browser);
+    fillAudience('#audOs', 'os', audience.os);
 
     const pages = await api('/pages?site_id=s_demo&days=7');
     fillTable(

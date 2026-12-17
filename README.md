@@ -587,6 +587,7 @@ npm run db:anonymize-ips
 - `GET /v1/reports/pages?site_id=s_demo`
 - `GET /v1/reports/clicks?site_id=s_demo`
 - `GET /v1/reports/sessions?site_id=s_demo&days=7` — 工作階段數、參與數／參與率、跳出率、每次工作階段瀏覽頁數、平均工作階段時長、平均互動時間（總計與每日）
+- `GET /v1/reports/audience?site_id=s_demo&days=7` — 依**裝置類型、瀏覽器、作業系統、國家**分組的工作階段指標（一次回傳四組，各前 20 名）
 - `GET /v1/reports/acquisition?site_id=s_demo&days=7&dimension=channel` — 依流量來源分組的工作階段指標；`dimension` 可為 `channel`、`source_medium`、`source`、`medium`、`campaign`、`landing_page`
 
 **工作階段與流量來源的定義**
@@ -595,6 +596,8 @@ npm run db:anonymize-ips
 - **參與工作階段**（同 GA4）：前景停留 ≥ 10 秒、瀏覽 ≥ 2 頁，或有點擊／自訂事件；**跳出率 = 100% − 參與率**。前景停留時間來自 SDK 的 `user_engagement` 事件（頁面切到背景或關閉時送出），舊版 SDK 無此事件時改以工作階段首末事件間隔 ≥ 10 秒判斷。
 - **流量來源**：由工作階段**第一個事件**的網址與參照網址決定：`utm_source` / `utm_medium` / `utm_campaign` → 廣告點擊 ID（`gclid` → google / cpc，`msclkid` → bing / cpc）→ 參照網址（搜尋引擎 → organic、社群網站 → social、其他網站 → referral）→ `(direct) / (none)`。同站參照視為直接流量。管道（`channel`）比照 GA 預設管道分組：Direct、Organic Search、Paid Search、Organic Social、Paid Social、Email、Referral、Display、Affiliates、Paid Other、Unassigned。
 - 從舊版升級後執行一次 `npm run db:rebuild-aggregates` 以建立既有事件的工作階段資料。
+- **裝置／瀏覽器／作業系統**：Collector 依收到的 `User-Agent` Header 解析（`desktop` / `mobile` / `tablet`；可辨識 LINE、Facebook、Instagram 等 App 內建瀏覽器、Samsung Internet、iOS 上的 Chrome），覆蓋 SDK 送來的值；iPadOS 13+ 偽裝成 Mac，由 SDK 依觸控螢幕判斷為平板。**國家**取自受信任代理的 Geo Header（`CF-IPCountry` 等），沒有 CDN 時顯示 `(not set)`。皆以工作階段第一個事件為準。
+- 各工作階段報表的 `users` = 不重複訪客數（不含未同意追蹤的 `anonymous`）。
 
 **頁面層級指標**（`GET /v1/reports/pages` 每列）
 

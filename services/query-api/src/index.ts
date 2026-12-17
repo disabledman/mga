@@ -335,6 +335,7 @@ app.get('/v1/reports/clicks', async (request) => {
 
 const SESSION_METRICS_SQL = `
   COUNT(*) AS sessions,
+  COUNT(DISTINCT CASE WHEN visitor_id != 'anonymous' THEN visitor_id END) AS users,
   SUM(CASE WHEN ${ENGAGED_SQL} THEN 1 ELSE 0 END) AS engaged_sessions,
   SUM(page_views) AS page_views,
   SUM(engagement_ms) AS engagement_ms,
@@ -342,6 +343,7 @@ const SESSION_METRICS_SQL = `
 
 interface SessionAgg {
   sessions: number;
+  users: number | null;
   engaged_sessions: number | null;
   page_views: number | null;
   engagement_ms: number | null;
@@ -357,6 +359,8 @@ function sessionMetrics(r: SessionAgg) {
   const engagementRate = n ? (engaged / n) * 100 : 0;
   return {
     sessions: n,
+    // Distinct visitors with consent (anonymous sessions have no stable visitor id).
+    users: r.users ?? 0,
     engaged_sessions: engaged,
     engagement_rate_pct: round1(engagementRate),
     bounce_rate_pct: n ? round1(100 - engagementRate) : 0,
@@ -443,6 +447,36 @@ app.get('/v1/reports/acquisition', async (request, reply) => {
       ...sessionMetrics(r),
     })),
   };
+});
+
+/**
+ * Technology & geography (GA "Tech" / "Demographics" style), per session: device category,
+ * browser, OS (parsed server-side from the User-Agent) and country (from CDN geo headers;
+ * '(not set)' when no trusted proxy provides one). All four breakdowns in one call.
+ */
+const AUDIENCE_DIMENSIONS = ['device_type', 'browser', 'os', 'country'] as const;
+
+app.get('/v1/reports/audience', async (request) => {
+  const tenantId = requireTenant(request);
+  const { site_id, days } = request.query as { site_id: string /* validated by preHandler */; days?: string };
+  const timeZone = getSiteTimeZone(db, site_id);
+  const since = windowStart(timeZone, days);
+
+  const breakdowns: Record<string, unknown[]> = {};
+  for (const col of AUDIENCE_DIMENSIONS) {
+    const rows = db
+      .prepare(
+        `SELECT CASE WHEN ${col} = '' THEN '(not set)' ELSE ${col} END AS value, ${SESSION_METRICS_SQL}
+         FROM sessions
+         WHERE tenant_id = ? AND site_id = ? AND stat_date >= ?
+         GROUP BY value
+         ORDER BY sessions DESC
+         LIMIT 20`
+      )
+      .all(tenantId, site_id, since) as unknown as (SessionAgg & { value: string })[];
+    breakdowns[col] = rows.map((r) => ({ value: r.value, ...sessionMetrics(r) }));
+  }
+  return { tenant_id: tenantId, site_id, timezone: timeZone, since, ...breakdowns };
 });
 
 app.get('/v1/reports/hourly', async (request) => {

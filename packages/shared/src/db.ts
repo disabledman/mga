@@ -333,6 +333,10 @@ function initSchemaUnlocked(db: MgaDatabase): void {
       landing_path TEXT NOT NULL DEFAULT '',
       exit_path TEXT NOT NULL DEFAULT '',
       last_pv_utc TEXT NOT NULL DEFAULT '',
+      device_type TEXT NOT NULL DEFAULT '',
+      browser TEXT NOT NULL DEFAULT '',
+      os TEXT NOT NULL DEFAULT '',
+      country TEXT NOT NULL DEFAULT '',
       source TEXT NOT NULL,
       medium TEXT NOT NULL,
       campaign TEXT NOT NULL,
@@ -365,6 +369,10 @@ function initSchemaUnlocked(db: MgaDatabase): void {
   addMissingColumns(db, 'sessions', {
     exit_path: "TEXT NOT NULL DEFAULT ''",
     last_pv_utc: "TEXT NOT NULL DEFAULT ''",
+    device_type: "TEXT NOT NULL DEFAULT ''",
+    browser: "TEXT NOT NULL DEFAULT ''",
+    os: "TEXT NOT NULL DEFAULT ''",
+    country: "TEXT NOT NULL DEFAULT ''",
   });
 
   const count = db.prepare('SELECT COUNT(*) AS c FROM analytics_sites').get() as { c: number };

@@ -119,6 +119,10 @@ CREATE TABLE analytics.Sessions (
     LandingPath   NVARCHAR(2048)  NOT NULL DEFAULT '',
     ExitPath      NVARCHAR(2048)  NOT NULL DEFAULT '',  -- page of the latest page_view
     LastPageViewUtc DATETIME2(3)  NULL,                 -- replace ExitPath only when later
+    DeviceType    NVARCHAR(16)    NOT NULL DEFAULT '',  -- from the earliest event, like Source
+    Browser       NVARCHAR(64)    NOT NULL DEFAULT '',
+    Os            NVARCHAR(64)    NOT NULL DEFAULT '',
+    CountryCode   CHAR(2)         NULL,
     Source        NVARCHAR(128)   NOT NULL,
     Medium        NVARCHAR(128)   NOT NULL,
     Campaign      NVARCHAR(128)   NOT NULL,
@@ -129,7 +133,8 @@ GO
 
 CREATE INDEX IX_Sessions_Date
     ON analytics.Sessions (TenantId, SiteId, StatDate)
-    INCLUDE (StartUtc, EndUtc, PageViews, Interactions, EngagementMs, Source, Medium, Campaign, Channel);
+    INCLUDE (StartUtc, EndUtc, PageViews, Interactions, EngagementMs, Source, Medium, Campaign, Channel,
+             VisitorId, DeviceType, Browser, Os, CountryCode);
 GO
 
 CREATE TABLE analytics.HourlySiteStats (

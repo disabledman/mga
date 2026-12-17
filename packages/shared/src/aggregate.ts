@@ -89,7 +89,7 @@ export function rebuildDailyAggregates(db: MgaDatabase): {
   const rows = db
     .prepare(
       `SELECT tenant_id, site_id, event_name, event_time_utc, page_path, track_id, properties_json,
-              visitor_id, session_id, page_url, referrer
+              visitor_id, session_id, page_url, referrer, device_type, browser, os, country_code
        FROM event_raw`
     )
     .all() as {
@@ -104,6 +104,10 @@ export function rebuildDailyAggregates(db: MgaDatabase): {
     session_id: string;
     page_url: string | null;
     referrer: string | null;
+    device_type: string | null;
+    browser: string | null;
+    os: string | null;
+    country_code: string | null;
   }[];
   const dailyVisitors = new Set<string>();
 

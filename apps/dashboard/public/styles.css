@@ -66,3 +66,5 @@ code { background: #2a3548; padding: 0.1em 0.35em; border-radius: 4px; }
   transform: translate(-50%, -100%);
 }
 .chart-tooltip[hidden] { display: none; }
+
+h3 { font-size: 1rem; margin: 0 0 0.5rem; color: #c9d4e3; }

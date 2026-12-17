@@ -60,6 +60,7 @@ Authorization: Bearer <MGA_MSSQL_API_TOKEN>
 |------|------|
 | `country_code` | ISO 3166-1 alpha-2，由 Collector 從**受信任反向代理**（`MGA_TRUST_PROXY`）的 Geo Header 解析；客戶端 payload 的 `country` 一律忽略 |
 | `user_agent` | Collector 實際收到的 `User-Agent` Header（截至 512 字元），覆蓋 payload 內的值 |
+| `device_type` / `browser` / `os` | Collector 由上述 `User-Agent` 解析（`packages/shared/src/useragent.ts`），覆蓋 SDK 送來的值；僅 iPadOS（Mac UA + SDK 回報 tablet）採用 SDK 的提示 |
 | `client_ip` | 來訪者 IP，依 Collector 的 `MGA_IP_MODE`：預設為**匿名化** IP（IPv4 `/24`，如 `203.74.1.0`；IPv6 `/48`，如 `2001:db8:abcd::`）；`none` 時不送；`full` 時為完整 IP。客戶端 payload 自帶的 `client_ip` 一律被覆蓋 |
 
 Collector 支援的 Geo Header（優先順序）：`CF-IPCountry` → `X-Country-Code` → `X-Geo-Country`。無效值（如 `XX`、`T1`）會略過。
@@ -98,7 +99,7 @@ Mock 實作：`visitor_id` 換成隨機的 `deleted-<32 hex>`（不保留原 id 
 - `event_time_utc` 已由 Collector 修正裝置時鐘誤差（見 README「事件時間」），不會晚於 Collector 收到的時間，也不早於收到前 72 小時。
 - `DailyPageViews` 的主鍵是 `(StatDate, TenantId, SiteId, PagePathHash)`；`PagePathHash` 是 SQL Server 自動計算的 `HASHBYTES('SHA2_256', PagePath)`（persisted），寫入端只需寫 `PagePath`，upsert 時以 hash 比對（範例見 schema.sql 註解）。舊版以 `PagePath` 為主鍵的資料庫請執行 [sql/migrations/001-daily-page-views-hash-key.sql](../sql/migrations/001-daily-page-views-hash-key.sql)。
 - `DailyClicks.TrackId` 上限 128 字元；由 `link_url` 組成的 `link:<url>` 需截斷至 128。
-- 工作階段與流量來源報表讀 `Sessions`，寫入每筆事件時需同步維護（含 `anonymous`）：合併規則、參與判定與來源分類見 schema.sql 註解及 `packages/shared/src/sessions.ts`、`attribution.ts`（真實 API 需比照）。`user_engagement` 事件的 `properties_json.engagement_time_msec` 累加到 `EngagementMs`（單筆上限 30 分鐘），不計入 PV／點擊。`ExitPath` = 該工作階段時間最晚的 `page_view` 的路徑（`LastPageViewUtc` 較晚時才取代）。
+- 工作階段與流量來源報表讀 `Sessions`，寫入每筆事件時需同步維護（含 `anonymous`）：合併規則、參與判定與來源分類見 schema.sql 註解及 `packages/shared/src/sessions.ts`、`attribution.ts`（真實 API 需比照）。`user_engagement` 事件的 `properties_json.engagement_time_msec` 累加到 `EngagementMs`（單筆上限 30 分鐘），不計入 PV／點擊。`ExitPath` = 該工作階段時間最晚的 `page_view` 的路徑（`LastPageViewUtc` 較晚時才取代）。`DeviceType` / `Browser` / `Os` / `CountryCode` 與 `Source` 相同，取工作階段最早事件的值。
 - `DailyPageViews` 另需累加：`user_engagement` 的 `engagement_time_msec` 到該事件 `page_path` 的 `EngagementMs`；`scroll` 事件依 `properties_json.percent_scrolled`（25 / 50 / 75 / 90）累加到 `Scroll25` … `Scroll90`。兩者都不計入 `ViewCount`。
 - 訪客報表讀 `Visitors` / `DailyVisitors`，寫入每筆事件時需同步維護（`VisitorId = 'anonymous'` 除外）：`Visitors` 以 `MIN` / `MAX` 更新 `FirstSeenUtc` / `LastSeenUtc`（事件可能晚到、順序不定）；`DailyVisitors` 以站點時區的 `StatDate` 不存在才插入。GDPR 匿名化 visitor 時，這兩張表的 `VisitorId` 要一併改成新的匿名 id；保留期清理時刪除 `StatDate` / `LastSeenUtc` 早於期限的列。
 

@@ -16,10 +16,12 @@ export const SESSION_UPSERT_SQL = `
   INSERT INTO sessions (
     tenant_id, site_id, session_id, visitor_id, stat_date, start_utc, end_utc,
     page_views, interactions, engagement_ms, landing_path, exit_path, last_pv_utc,
+    device_type, browser, os, country,
     source, medium, campaign, channel
   ) VALUES (
     @tenant_id, @site_id, @session_id, @visitor_id, @stat_date, @t, @t,
     @pv, @interactions, @engagement_ms, @landing_path, @exit_path, @last_pv_utc,
+    @device_type, @browser, @os, @country,
     @source, @medium, @campaign, @channel
   )
   ON CONFLICT(tenant_id, site_id, session_id) DO UPDATE SET
@@ -29,6 +31,10 @@ export const SESSION_UPSERT_SQL = `
     medium        = CASE WHEN excluded.start_utc < start_utc THEN excluded.medium ELSE medium END,
     campaign      = CASE WHEN excluded.start_utc < start_utc THEN excluded.campaign ELSE campaign END,
     channel       = CASE WHEN excluded.start_utc < start_utc THEN excluded.channel ELSE channel END,
+    device_type   = CASE WHEN excluded.start_utc < start_utc THEN excluded.device_type ELSE device_type END,
+    browser       = CASE WHEN excluded.start_utc < start_utc THEN excluded.browser ELSE browser END,
+    os            = CASE WHEN excluded.start_utc < start_utc THEN excluded.os ELSE os END,
+    country       = CASE WHEN excluded.start_utc < start_utc THEN excluded.country ELSE country END,
     -- Exit page = page of the session's latest page_view (last_pv_utc is '' for other events).
     exit_path     = CASE WHEN excluded.last_pv_utc > last_pv_utc THEN excluded.exit_path ELSE exit_path END,
     last_pv_utc   = MAX(last_pv_utc, excluded.last_pv_utc),
@@ -54,6 +60,10 @@ export interface SessionEventInput {
   page_url?: string | null;
   referrer?: string | null;
   properties_json?: string | null;
+  device_type?: string | null;
+  browser?: string | null;
+  os?: string | null;
+  country_code?: string | null;
 }
 
 export function engagementMs(eventName: string, propertiesJson: string | null | undefined): number {
@@ -84,6 +94,10 @@ export function sessionUpsertParams(ev: SessionEventInput, timeZone: string): Re
     landing_path: path,
     exit_path: isPv ? path : '',
     last_pv_utc: isPv ? ev.event_time_utc : '',
+    device_type: ev.device_type || '',
+    browser: ev.browser || '',
+    os: ev.os || '',
+    country: (ev.country_code || '').toUpperCase(),
     source: traffic.source,
     medium: traffic.medium,
     campaign: traffic.campaign,

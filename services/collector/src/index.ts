@@ -25,6 +25,7 @@ import {
   rateLimitIpKey,
   resolveCountryCode,
   normalizeTimeZone,
+  parseUserAgent,
   resolveDbPath,
   resolveIpStorageMode,
   type SiteConfig,
@@ -278,6 +279,8 @@ async function handleCollect(request: FastifyRequest, reply: FastifyReply) {
     site_id: site.site_id,
     // Server-observed values override anything the client put in the payload.
     user_agent: userAgent,
+    // Device / browser / OS parsed from the received UA header (client value only as iPadOS hint).
+    ...parseUserAgent(userAgent, e.device_type),
     country: countryCode,
     client_ip: storedIp,
     _ingest: { received_at: receivedAtIso, clock_skew_ms: skewMs },
