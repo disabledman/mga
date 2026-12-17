@@ -228,6 +228,10 @@ npm run dev -w @mga/sdk
 
 ### 1. 部署到伺服器
 
+**目標機器不能連外網時**，在開發機執行 `npm run release`，會產生 `release/mga-<版本>-<commit>.zip`。部署包已經包含打包好的服務和 PM2，目標機器只要裝 Node.js 24，不需要 `npm install` 和 build。安裝步驟見 [docs/deploy-windows.md](docs/deploy-windows.md)，部署包裡也有一份 `DEPLOY.md`。`release/` 不會進 git。
+
+能連外網時，直接在伺服器上 clone 後 build：
+
 ```bash
 cd mga
 npm install
