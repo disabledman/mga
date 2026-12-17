@@ -4,6 +4,7 @@ export interface MgaInitOptions {
   apiHost?: string;
   tenantId?: string;
   consentRequired?: boolean;
+  /** Attach the id from analytics('identify', id) to events (identified_user_hash). Default false. */
   allowIdentify?: boolean;
   sampleRate?: number;
   autoTrack?: {
@@ -73,7 +74,24 @@ let droppedOverflow = 0;
 let retryAttempt = 0;
 let retryAt = 0;
 let superProps: Record<string, unknown> = {};
+/**
+ * Member id from analytics('identify', id), kept in page memory only (never written to the device).
+ * May be set before consent: it is attached to events only once consent is granted.
+ */
 let identifiedUserId: string | null = null;
+/** Member id that was current when a held (pre-consent) event was created. */
+const heldIdentity = new WeakMap<QueuedEvent, string>();
+
+/** identify(null | undefined | '') clears; strings and numbers set (trimmed, max 64); else ignored. */
+function setIdentity(value: unknown): void {
+  if (value === null || value === undefined) {
+    identifiedUserId = null;
+    return;
+  }
+  if (typeof value !== 'string' && typeof value !== 'number') return;
+  const id = String(value).trim().slice(0, 64);
+  identifiedUserId = id || null;
+}
 let lastPageViewPath = '';
 let lastPageViewAt = 0;
 let spaNavTimer: ReturnType<typeof setTimeout> | null = null;
@@ -266,14 +284,16 @@ function buildEvent(
   const ua = parseUa();
   const now = new Date().toISOString();
   const mergedProps = { ...superProps, ...props };
-  if (identifiedUserId && config.allowIdentify) {
-    mergedProps.identified_user_hash = identifiedUserId;
+  // Before consent the member id is not put on the event; flushPending adds it on grant.
+  const identity = identifiedUserId && config.allowIdentify ? identifiedUserId : null;
+  if (identity && consent === 'granted') {
+    mergedProps.identified_user_hash = identity;
   }
   const rate = config.sampleRate ?? 1;
   // Lets reports scale sampled counts back up (count / sample_rate).
   if (rate < 1) mergedProps.sample_rate = rate;
 
-  return {
+  const ev: QueuedEvent = {
     event_id: uuid(),
     tenant_id: config.tenantId ?? 't_default',
     site_id: config.siteId,
@@ -290,6 +310,8 @@ function buildEvent(
     consent_granted: consent === 'granted',
     properties: Object.keys(mergedProps).length ? mergedProps : undefined,
   };
+  if (identity && consent !== 'granted') heldIdentity.set(ev, identity);
+  return ev;
 }
 
 function shouldFlushImmediately(eventName: string): boolean {
@@ -340,6 +362,9 @@ function flushPending(): void {
     ev.consent_granted = true;
     ev.visitor_id = visitorId;
     ev.session_id = sessionId;
+    // Member id that was current when this event happened (identify called before consent).
+    const identity = heldIdentity.get(ev);
+    if (identity) ev.properties = { ...ev.properties, identified_user_hash: identity };
     queue.push(ev);
   }
   pendingBuffer = [];
@@ -733,6 +758,7 @@ function processCommand(args: Command): void {
         flushPending();
       } else if (state === 'deny' || state === 'denied') {
         consent = 'denied';
+        identifiedUserId = null;
         queue = [];
         pendingBuffer = [];
         clearUnsent();
@@ -760,12 +786,14 @@ function processCommand(args: Command): void {
       break;
     }
     case 'identify': {
-      if (!config?.allowIdentify || consent !== 'granted') break;
-      identifiedUserId = String(a).slice(0, 64);
+      // Accepted at any time (even before init or consent); used only with allowIdentify and
+      // consent granted. null / '' = logged out.
+      setIdentity(a);
       break;
     }
     case 'opt_out': {
       optedOut = true;
+      identifiedUserId = null;
       queue = [];
       pendingBuffer = [];
       clearUnsent();
