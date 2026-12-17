@@ -61,9 +61,12 @@ npm run dev
 
 | 開啟方式 | URL | 說明 |
 |----------|-----|------|
-| **推薦** | `http://localhost:7080/demo.html` | SDK 用相對路徑 `/sdk/tracker.js`，`apiHost` 自動為目前 origin |
-| LAN 測試 | `http://192.168.x.x:7080/demo.html` | 同網段其他電腦可測；需 `npm run db:init` 更新 `allowed_hosts` |
-| 靜態伺服器 | `npm run demo` → `:7500/demo.html` | 頁面不在 7080 時，`apiHost` 會 fallback 到 `http://localhost:7080`，**僅適合本機** |
+| **推薦** | `http://localhost:7080/demo.html` | 由 Collector 提供，SDK 與事件都走同一個 origin |
+| LAN 測試 | `http://192.168.x.x:7080/demo.html` | 同網段其他電腦可測；需 `npm run db:init` 更新 `allowed_hosts`。Dashboard 只綁定本機，請在執行 `npm run dev` 的電腦上看 |
+| 靜態伺服器 | `npm run demo` → `:7500/demo.html` | SDK 與事件改送到同一台主機的 `:7080` |
+| 直接開檔案 | `file:///…/examples/demo.html` | SDK 從 `http://localhost:7080` 載入，可以送事件；但瀏覽器不存 Cookie（重新整理算新訪客），頁面路徑會是本機檔案路徑，只適合快速確認 |
+
+頁面頂端的狀態列會顯示 SDK 從哪裡載入；Collector 沒啟動時會直接提示「請先執行 `npm run dev`」。
 
 Demo 預設 `consentRequired: false` 並自動 `consent('grant')`，可直接點「主要 CTA」測試。約 2～4 秒後到 Dashboard（`:7808`）看報表。
 

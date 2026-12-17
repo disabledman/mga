@@ -7,44 +7,58 @@
     body { font-family: system-ui, sans-serif; max-width: 640px; margin: 2rem auto; padding: 0 1rem; }
     button, a { margin: 0.5rem 0.5rem 0.5rem 0; }
     #banner { background: #1a2332; color: #fff; padding: 1rem; border-radius: 8px; margin-bottom: 1rem; }
+    #banner p { margin: 0 0 0.5rem; }
     #status {
       padding: 0.75rem 1rem; border-radius: 8px; margin-bottom: 1rem; font-size: 0.95rem;
-      background: #d1e7dd; border: 1px solid #badbcc; color: #0f5132;
+      background: #e2e3e5; border: 1px solid #d3d6d8; color: #41464b;
     }
+    #status.ok { background: #d1e7dd; border-color: #badbcc; color: #0f5132; }
     #status.warn { background: #fff3cd; border-color: #ffc107; color: #664d03; }
     #status.err { background: #f8d7da; border-color: #f5c2c7; color: #842029; }
     .hint { color: #555; font-size: 0.9rem; }
+    code { background: #f1f3f5; padding: 0 0.25rem; border-radius: 4px; }
   </style>
 </head>
 <body>
-  <p class="hint">
-    請用 HTTP 開啟（勿用 file://）。執行 <code>npm run dev</code> 後開啟
-    <a href="/demo.html">/demo.html</a>（Collector :7080）
-    或 <code>npm run demo</code> → <a href="http://localhost:7500/demo.html">:7500</a>。
-  </p>
-  <div id="status">✓ Demo 已自動啟用 Cookie 追蹤，可直接點下方按鈕或連結測試。</div>
-  <div id="banner" style="display: none;">
+  <div id="status">載入 SDK 中…</div>
+  <div id="banner">
     <p>本頁使用 Cookie 進行流量分析（Demo 預設已接受）。</p>
+    <button type="button" class="no-track" id="grant">接受追蹤</button>
     <button type="button" class="no-track" id="deny">拒絕追蹤（測試用）</button>
   </div>
   <h1>MGA 追蹤示範</h1>
-  <p>點下方按鈕或連結後，約 2～4 秒在 Dashboard 查看（同 host 的 <a href="/" target="_blank" id="dash-link">:7808</a> 或本機 <a href="http://127.0.0.1:7808" target="_blank">127.0.0.1:7808</a>）。</p>
+  <p>
+    點下方按鈕或連結後，約 2～4 秒可在本機 Dashboard
+    <a href="http://127.0.0.1:7808" target="_blank" rel="noopener" class="no-track">http://127.0.0.1:7808</a>
+    查看（Dashboard 只綁定本機，從其他電腦開這頁時請到執行 <code>npm run dev</code> 的那台查看）。
+  </p>
   <button type="button" data-track="demo_cta">主要 CTA</button>
   <a href="https://example.com" data-track="demo_outbound">外連範例</a>
   <button type="button" class="no-track" id="custom">自訂事件</button>
+  <p class="hint">
+    建議開法：執行 <code>npm run dev</code> 後開
+    <a href="http://localhost:7080/demo.html" class="no-track">http://localhost:7080/demo.html</a>。
+    用 <code>npm run demo</code>（:7500）或直接雙擊檔案開啟也可以，SDK 會改從同一台主機的 :7080 載入。
+  </p>
 
   <script>
     (function () {
-      var apiHost = window.location.protocol.startsWith('http')
-        ? (window.location.port === '7080' ? window.location.origin : 'http://localhost:7080')
-        : 'http://localhost:7080';
+      var COLLECTOR_PORT = '7080';
+      var loc = window.location;
+      var isHttp = loc.protocol === 'http:' || loc.protocol === 'https:';
+      // Served by the Collector itself → same origin. Another web server (npm run demo, LAN)
+      // → the Collector on the same host. file:// → the Collector on this machine.
+      var apiHost = !isHttp
+        ? 'http://localhost:' + COLLECTOR_PORT
+        : loc.port === COLLECTOR_PORT
+          ? loc.origin
+          : loc.protocol + '//' + loc.hostname + ':' + COLLECTOR_PORT;
 
       var statusEl = document.getElementById('status');
       function setStatus(msg, kind) {
         statusEl.textContent = msg;
         statusEl.className = kind || '';
       }
-      window.__mgaSetStatus = setStatus;
 
       window.analytics = window.analytics || function () {
         (window.analytics.q = window.analytics.q || []).push([].slice.call(arguments));
@@ -64,34 +78,49 @@
         autoTrack: { pageView: true, clicks: true, outboundLinks: true },
         clickSelector: '[data-track], a[href]',
       }]);
-    })();
-  </script>
-  <script src="/sdk/tracker.js"></script>
-  <script>
-    (function () {
-      var setStatus = window.__mgaSetStatus;
 
-      if (!window.MgaAnalytics) {
-        setStatus('SDK 未初始化（init 未執行）。請重新 build SDK：npm run build -w @mga/sdk', 'err');
-        return;
-      }
-      analytics('consent', 'grant');
-      analytics('flush');
-
-      document.getElementById('deny').onclick = function () {
-        analytics('consent', 'deny');
-        setStatus('已拒絕追蹤，後續點擊不會送出事件。', 'err');
-      };
-      document.getElementById('custom').onclick = function () {
-        analytics('track', 'signup_click', { track_id: 'custom_signup' });
-        analytics('flush');
-      };
-
-      setTimeout(function () {
-        if (typeof analytics !== 'function') {
-          setStatus('SDK 未載入。請確認 npm run dev 且 http://localhost:7080/sdk/tracker.js 可開啟。', 'err');
+      function ready() {
+        if (!window.MgaAnalytics) {
+          setStatus('SDK 已下載但未初始化。請重新 build SDK：npm run build -w @mga/sdk', 'err');
+          return;
         }
-      }, 1500);
+        analytics('consent', 'grant');
+        analytics('flush');
+        if (isHttp) {
+          setStatus('✓ SDK 已從 ' + apiHost + ' 載入，已自動啟用 Cookie 追蹤，可直接點下方按鈕或連結測試。', 'ok');
+        } else {
+          setStatus(
+            '✓ SDK 已從 ' + apiHost + ' 載入。目前以 file:// 開啟：瀏覽器不存 Cookie，重新整理會算成新訪客，' +
+              '頁面路徑會是本機檔案路徑。完整測試請開 http://localhost:7080/demo.html',
+            'warn'
+          );
+        }
+
+        document.getElementById('grant').onclick = function () {
+          analytics('consent', 'grant');
+          setStatus('已接受追蹤。', 'ok');
+        };
+        document.getElementById('deny').onclick = function () {
+          analytics('consent', 'deny');
+          setStatus('已拒絕追蹤，後續點擊不會送出事件。', 'err');
+        };
+        document.getElementById('custom').onclick = function () {
+          analytics('track', 'signup_click', { track_id: 'custom_signup' });
+          analytics('flush');
+        };
+      }
+
+      var script = document.createElement('script');
+      script.src = apiHost + '/sdk/tracker.js';
+      script.onload = ready;
+      script.onerror = function () {
+        setStatus(
+          '無法從 ' + script.src + ' 載入 SDK。請先在專案目錄執行 npm run dev，確認 Collector（:' +
+            COLLECTOR_PORT + '）已啟動。',
+          'err'
+        );
+      };
+      document.head.appendChild(script);
     })();
   </script>
 </body>

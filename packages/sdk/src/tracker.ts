@@ -106,12 +106,17 @@ function hashId(): string {
   return Array.from(arr, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+/** Visitor id for this page when the cookie cannot be stored (file://, cookies blocked). */
+let memoryVisitorId: string | null = null;
+
 function getVisitorId(): string {
-  let vid = readCookie(COOKIE_VISITOR);
+  let vid = readCookie(COOKIE_VISITOR) ?? memoryVisitorId;
   if (!vid) {
     vid = hashId();
     writeCookie(COOKIE_VISITOR, vid, 365 * 86400);
   }
+  // Without this, a browser that drops the cookie would get a new visitor on every event.
+  memoryVisitorId = vid;
   return vid;
 }
 
@@ -139,6 +144,7 @@ function getSessionId(): string {
 
 /** Remove MGA cookies (consent denied / opt-out). */
 function clearCookies(): void {
+  memoryVisitorId = null;
   for (const name of [COOKIE_VISITOR, COOKIE_SESSION]) {
     document.cookie = `${name}=; path=/; max-age=0; SameSite=Lax`;
   }
